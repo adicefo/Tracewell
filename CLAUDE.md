@@ -1,0 +1,202 @@
+# Tracewell
+
+> Working name. Rename in one pass if the final name changes (README, package names, artifact IDs).
+
+Lightweight, self-hosted log collection and monitoring for apps, inspired by Azure Application Insights.
+A user creates a project, gets an API key, connects an app (HTTP or Logback appender), then searches and filters the logs in a web UI.
+
+This is a portfolio project built part-time by one developer with Claude Code. Priorities: a finished, working, well-explained project over a feature-rich unfinished one.
+
+## Scope
+
+In scope (MVP):
+- Projects and API keys (key shown once, stored hashed)
+- Batch log ingestion over HTTP (`POST /api/ingest`)
+- Logback appender (Java SDK) and a demo Spring Boot app that uses it
+- Log explorer with filters: time range, level, service, text search, one custom property (`key=value`)
+- Simple email/password login (JWT)
+
+In scope (features, added after MVP is released):
+- Feature 1: error grouping (fingerprint exceptions, group table, drill-down)
+- Feature 2: live tail (SSE stream with pause/resume)
+
+Out of scope (do NOT build, mention only as "future work" in README):
+tracing, metrics, alerts, dashboards, teams/organizations, OpenTelemetry/OTLP, table partitioning, a second database, Kafka or other message brokers, user roles beyond "owner of a project".
+
+If a task seems to need something out of scope, stop and ask.
+
+## Tech stack
+
+- Backend: Java 21 (LTS; `java.version` in the parent pom), Spring Boot 4.2.0, Maven 3.9 via wrapper (`./mvnw`)
+- Database: PostgreSQL 18 (`postgres:18-alpine` in Compose and Testcontainers), migrations with Flyway, plain Spring Data JPA / JdbcTemplate (use JdbcTemplate or jOOQ-free SQL for the log query and batch insert if JPA gets awkward)
+- Frontend: Angular 22, standalone components, signals, Angular Material 22 for UI. Node 24 (`frontend/.nvmrc`)
+- Auth: Spring Security, stateless JWT for the web UI, API key header for ingestion
+- Tests: JUnit 5, Testcontainers (PostgreSQL), Spring Boot test slices; Vitest for Angular (what `ng new` provides)
+- Infra: Docker Compose for local dev, GitHub Actions for CI
+- Rate limiting: Bucket4j (in-memory, per API key)
+
+Do not add other dependencies without asking first. State why the dependency is needed.
+
+## Repository layout
+
+```
+/backend              Spring Boot app (API, ingestion, query)
+/sdk/logback-appender Small Logback appender library (no Spring dependency)
+/demo-app             Demo Spring Boot app that sends logs through the appender
+/frontend             Angular app
+/docs                 Architecture notes, screenshots, demo GIF
+docker-compose.yml    Local Postgres (and optionally the whole stack)
+pom.xml               Maven parent (modules: backend, sdk/logback-appender, demo-app)
+CLAUDE.md
+README.md
+```
+
+Backend base package: `io.github.adicefo.tracewell`. Maven groupId `io.github.adicefo`, artifactIds `tracewell-parent`, `tracewell-backend`, `tracewell-logback-appender`, `tracewell-demo-app`.
+Backend package layout (by feature, not by layer):
+`auth`, `project`, `apikey`, `ingest`, `query`, `errorgroup`, `livetail`, `common` (config, errors, util).
+
+## Commands
+
+Keep these accurate.
+
+```
+docker compose up -d db                     # start local PostgreSQL (host port 15432)
+./mvnw -pl backend spring-boot:run          # run the backend on :8080
+./mvnw -pl backend spring-boot:test-run     # run the backend against a Testcontainers Postgres instead
+./mvnw verify                               # build + all backend/sdk tests (needs Docker)
+cd frontend && npm ci && npm start          # Angular dev server on :4200, proxies /api to :8080
+cd frontend && npm test                     # frontend tests (Vitest, single run)
+cd frontend && npm run build                # frontend production build
+```
+
+Node: the frontend needs Node 24 (Angular 22 rejects Node < 22.22.3). If the local Node is older, prefix with `npx -y -p node@24`, e.g. `npx -y -p node@24 npm test`.
+
+## Architecture
+
+Ingestion flow:
+1. Client sends `POST /api/ingest` with header `X-API-Key` and a JSON batch.
+2. Backend validates the key (lookup by prefix, compare hash), the payload and the rate limit.
+3. Valid entries go onto a bounded in-memory queue and the request returns `202 Accepted`.
+4. A background batch writer flushes to PostgreSQL every N entries or T milliseconds (both configurable).
+5. If the queue is full, return `429 Too Many Requests` with `Retry-After`. Never block the request thread.
+
+Known trade-off (document in README): entries still in the queue can be lost if the server crashes. Upgrade path: Redis Streams or Kafka.
+
+Query flow: authenticated user -> `GET /api/projects/{projectId}/logs?...` -> filters + keyset pagination -> JSON.
+
+## Data model
+
+All tables use `uuid` primary keys except `log_entries` (`bigserial`, for insert performance).
+
+- `users`: id, email (unique), password_hash, created_at
+- `projects`: id, owner_id, name, created_at
+- `api_keys`: id, project_id, name, key_prefix, key_hash, created_at, last_used_at, revoked_at
+- `log_entries`: id, project_id, timestamp (timestamptz, event time), received_at, level, service, logger, message (text), exception_class, stack_trace (text), properties (jsonb), fingerprint (nullable until phase 7)
+- `error_groups` (phase 7): id, project_id, fingerprint, title, first_seen, last_seen, occurrence_count
+
+Indexes on `log_entries` (create in phase 1, justify each in a comment):
+- `(project_id, timestamp DESC, id DESC)` for the default explorer view and keyset pagination
+- `(project_id, level, timestamp DESC)` for level filtering
+- GIN on `to_tsvector('simple', message)` for text search
+- GIN (`jsonb_path_ops`) on `properties` for the custom property filter
+
+Levels: TRACE, DEBUG, INFO, WARN, ERROR, FATAL (store as text with a CHECK constraint or as smallint with an enum mapping; decide in phase 1 and record here).
+
+## API conventions
+
+- Base path `/api`. JSON only. ISO-8601 UTC timestamps.
+- Errors use RFC 7807 problem details (`application/problem+json`).
+- Web UI endpoints require `Authorization: Bearer <jwt>`. Ingestion requires `X-API-Key`.
+- Pagination is keyset-based: response has `items` and `nextCursor`; request takes `cursor` and `limit` (default 50, max 200). No offset pagination for logs.
+- Endpoints:
+  - `POST /api/auth/register`, `POST /api/auth/login`
+  - `GET|POST /api/projects`, `GET|DELETE /api/projects/{id}`
+  - `GET|POST /api/projects/{id}/keys`, `DELETE /api/projects/{id}/keys/{keyId}` (revoke)
+  - `POST /api/ingest`
+  - `GET /api/projects/{id}/logs` (filters: `from`, `to`, `level`, `service`, `q`, `prop`)
+  - `GET /api/projects/{id}/error-groups`, `GET /api/projects/{id}/error-groups/{groupId}/logs` (phase 7)
+  - `GET /api/projects/{id}/logs/stream` (SSE, phase 8)
+
+Ingestion limits (configurable): max request body 1 MB, max 500 entries per batch, message truncated at 32 KB, stack trace truncated at 64 KB, max 20 properties per entry.
+
+## Security rules (non-negotiable)
+
+- Every query on `log_entries`, `api_keys`, `error_groups` must be scoped by `project_id`, and the project must belong to the authenticated user. Never trust a `projectId` from the client without checking ownership.
+- API keys: generate with a secure random source (at least 32 bytes), store only a SHA-256 hash plus a short prefix, show the full key exactly once at creation. Never log keys or tokens.
+- Passwords: BCrypt or Argon2 via Spring Security. Never log passwords.
+- No secrets in the repository. Use environment variables; commit only `.env.example`.
+- JWTs are short-lived. Configure CORS explicitly (no wildcard in production).
+- Treat all log content as untrusted: never render it as HTML in the UI (Angular's default escaping stays on; do not use `innerHTML` or `bypassSecurityTrust*`).
+- README must warn users that logs may contain personal data and should not be sent unredacted.
+
+## Testing rules
+
+- Use Testcontainers with a real PostgreSQL. Do not mock the database for repository or query tests.
+- Required tests before the MVP release:
+  - Project isolation: user A can never read, list or stream logs of user B's project (API level).
+  - API key: revoked or unknown key returns 401; a valid key can only write to its own project.
+  - Ingestion: oversized payload -> 413, invalid entry -> 400, full queue -> 429, valid batch -> 202 and rows appear after flush.
+  - Query: each filter, combined filters, and keyset pagination (no duplicates or gaps across pages).
+- Every new endpoint or service gets at least one happy-path test and one failure-path test.
+- Frontend: test services and the log explorer filter logic; do not chase 100% coverage.
+
+## Code conventions
+
+- Keep it simple. No speculative abstractions, no generic frameworks, no extra layers "for later".
+- Constructor injection only. Use Java records for DTOs. Validate input with Bean Validation.
+- Controllers are thin; logic lives in services. No business logic in SQL beyond filtering and ordering.
+- Configuration goes in `application.yml` under a `tracewell.*` prefix, with sensible defaults.
+- Flyway: never edit an applied migration; add a new one. Names `V<number>__<description>.sql`.
+- Angular: standalone components, signals for local state, one service per backend feature, typed API models, lazy-loaded routes.
+- Commit messages: imperative mood, one logical change per commit (e.g. `Add keyset pagination to log query`).
+- Comments explain why, not what.
+
+## How Claude should work in this repo
+
+- Work on one phase at a time (see below). Do not start a later phase unless asked.
+- For anything non-trivial, first propose a short plan (files to add or change, tests to write) and wait for approval.
+- Build in small vertical slices that compile and pass tests. Run `./mvnw verify` (and frontend tests when relevant) before saying a task is done.
+- Do not add features, endpoints or dependencies that are not in this file. Ask first.
+- When a decision is made (versions, level storage, etc.), update this file so later sessions stay consistent.
+- At the end of every session, update "Current status" below: what is done, what is next, and any open problems.
+
+## Phases
+
+Estimates are focused working days. The developer works part-time, so keep each task small enough to finish in one session.
+
+- [x] Phase 0: Setup (1 day). Maven multi-module skeleton, Angular app, Docker Compose with Postgres, `.env.example`, GitHub Actions workflow that runs `./mvnw verify` and the frontend build, `.gitignore`, README stub.
+- [ ] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
+- [ ] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
+- [ ] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
+- [ ] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
+- [ ] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
+- [ ] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
+- [ ] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
+- [ ] Phase 7: Feature 1, error grouping (2 days). Fingerprint from exception class plus normalized top stack frames (or normalized message when no exception), compute at ingestion, `error_groups` table, group list and drill-down in UI. Tag `v0.2.0`.
+- [ ] Phase 8: Feature 2, live tail (1-2 days). SSE endpoint scoped to a project, UI stream with pause/resume and level filter. Tag `v0.3.0`.
+
+Release order is intentional: ship the MVP (phases 0-6 and 9) first, then add features 1 and 2 as separate releases.
+If time runs short, drop live tail first, then error grouping.
+
+## Definition of done (per phase)
+
+- Code compiles, `./mvnw verify` passes, frontend builds and tests pass.
+- New behavior has tests as described above.
+- No secrets committed; new config documented in `.env.example` and README.
+- This file's commands, decisions and "Current status" are up to date.
+- Changes are committed with clear messages.
+
+## Current status
+
+Phase 0 done (2026-12-12). Next: Phase 1 (data layer).
+
+Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
+
+Decisions made so far:
+- Java 21 LTS rather than 25: the local JDK is 23, which cannot compile for 25. Moving to 25 later only means changing `java.version` and the CI `java-version`.
+- Spring Boot 4.2.0 (uses the Boot 4 modular starters, e.g. `spring-boot-starter-webmvc`, `spring-boot-starter-flyway`, `*-test` starters).
+- Compose Postgres is published on host port 15432 (5432 and 5433 are taken on the dev machine). Defaults in `application.yml` and `.env.example` match.
+- Local dev DB credentials `tracewell/tracewell` are defaults in `application.yml`; override with `TRACEWELL_DB_*` env vars outside local dev.
+- Frontend `npm test` runs `ng test --watch=false` so it works the same locally and in CI.
+
+Open questions: final project name. Local Node is 22.13 (too old for Angular 22): upgrade to Node 24.

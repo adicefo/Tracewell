@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: tracewell
+  datasource:
+    # Defaults match docker-compose.yml so `docker compose up -d db` is enough for local dev.
+    # Override with environment variables everywhere else.
+    url: ${TRACEWELL_DB_URL:jdbc:postgresql://localhost:15432/tracewell}
+    username: ${TRACEWELL_DB_USERNAME:tracewell}
+    password: ${TRACEWELL_DB_PASSWORD:tracewell}
+  jpa:
+    # Flyway owns the schema; Hibernate must never create or alter tables.
+    hibernate:
+      ddl-auto: validate
+    # Keeps DB connections out of the view layer; we only return JSON DTOs.
+    open-in-view: false
+  flyway:
+    locations: classpath:db/migration
+
+server:
+  port: ${TRACEWELL_PORT:8080}
+
+# App-specific settings live under tracewell.* (added per phase).
+tracewell: {}

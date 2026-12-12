@@ -1,0 +1,23 @@
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: tracewell-db
+    environment:
+      # Values come from .env (copy .env.example). The fallbacks are for local development only.
+      POSTGRES_DB: ${POSTGRES_DB:-tracewell}
+      POSTGRES_USER: ${POSTGRES_USER:-tracewell}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tracewell}
+    # Non-default host port so a locally installed PostgreSQL (5432) or other projects do not clash.
+    ports:
+      - "${POSTGRES_PORT:-15432}:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>, so mount the parent directory.
+      - tracewell-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  tracewell-db-data:
