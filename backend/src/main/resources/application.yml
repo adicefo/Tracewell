@@ -1,6 +1,13 @@
 spring:
   application:
     name: tracewell
+  config:
+    # Load the repo-root .env (same file Docker Compose reads) when present. Two paths because
+    # `./mvnw -pl backend spring-boot:run` runs from backend/, while IDEs usually run from the repo root.
+    # Real environment variables still win over values from the file.
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
   datasource:
     # Defaults match docker-compose.yml so `docker compose up -d db` is enough for local dev.
     # Override with environment variables everywhere else.
