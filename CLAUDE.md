@@ -100,7 +100,15 @@ Indexes on `log_entries` (create in phase 1, justify each in a comment):
 - GIN on `to_tsvector('simple', message)` for text search
 - GIN (`jsonb_path_ops`) on `properties` for the custom property filter
 
-Levels: TRACE, DEBUG, INFO, WARN, ERROR, FATAL (store as text with a CHECK constraint or as smallint with an enum mapping; decide in phase 1 and record here).
+Levels: TRACE, DEBUG, INFO, WARN, ERROR, FATAL, stored as `text` with a CHECK constraint (decided in phase 1: readable in SQL and psql; the size cost is negligible next to message/stack trace).
+
+Schema notes (phase 1):
+- uuid ids default to `uuidv7()` (PostgreSQL 18) in SQL and `@UuidGenerator(style = VERSION_7)` in JPA: time-ordered, index-friendly.
+- `users.email` is stored lowercased (`User.normalizeEmail`), enforced by a CHECK.
+- `api_keys.key_prefix` is UNIQUE; `key_hash` is hex SHA-256 (CHECK `^[0-9a-f]{64}$`).
+- FKs cascade on delete: user -> projects -> api_keys, log_entries.
+- `log_entries.properties` is `jsonb NOT NULL DEFAULT '{}'` and must be a JSON object. The column `timestamp` must be quoted in SQL (`"timestamp"`).
+- `log_entries` has no JPA entity: it is written and queried with JdbcTemplate (phases 3 and 4). Text search must use `to_tsvector('simple', message)` and the property filter `properties @> ...` to hit the indexes.
 
 ## API conventions
 
@@ -165,7 +173,7 @@ Ingestion limits (configurable): max request body 1 MB, max 500 entries per batc
 Estimates are focused working days. The developer works part-time, so keep each task small enough to finish in one session.
 
 - [x] Phase 0: Setup (1 day). Maven multi-module skeleton, Angular app, Docker Compose with Postgres, `.env.example`, GitHub Actions workflow that runs `./mvnw verify` and the frontend build, `.gitignore`, README stub.
-- [ ] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
+- [x] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
 - [ ] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
 - [ ] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
 - [ ] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
@@ -188,7 +196,9 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 0 done (2026-12-12). Next: Phase 1 (data layer).
+Phase 1 done (2026-12-14). Next: Phase 2 (auth, projects, API keys).
+
+Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__create_log_entries.sql` with the four `log_entries` indexes; JPA entities and repositories `auth.User/UserRepository`, `project.Project/ProjectRepository` (owner-scoped finders), `apikey.ApiKey/ApiKeyRepository` (prefix lookup, project-scoped finders, `touchLastUsed`); `@DataJpaTest` repository tests on Testcontainers plus `LogEntriesSchemaTest` (constraints, cascades, and EXPLAIN checks that explorer query shapes use the indexes). 21 backend tests.
 
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
