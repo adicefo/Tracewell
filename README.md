@@ -104,7 +104,7 @@ Maven is not required. Use the included wrapper (`./mvnw`, or `mvnw.cmd` on Wind
 ### Run it locally
 
 ```bash
-# 1. Configure (local defaults work out of the box)
+# 1. Configure: copy the template and set your own passwords
 cp .env.example .env
 
 # 2. Start PostgreSQL
@@ -125,7 +125,9 @@ The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.jso
 
 ## Configuration
 
-The backend reads its settings from environment variables, with local-development defaults in `backend/src/main/resources/application.yml`. App-specific settings live under the `tracewell.*` prefix. The full list is in [`.env.example`](.env.example).
+Settings come from environment variables. Both Docker Compose and the backend also read the repo-root `.env` file if it exists, so one file configures the whole local stack, and real environment variables take precedence over it. Without either, the local-development defaults in `backend/src/main/resources/application.yml` apply. App-specific settings live under the `tracewell.*` prefix. The full list is in [`.env.example`](.env.example).
+
+> If you change `POSTGRES_PASSWORD` after the database container was first created, Postgres keeps the old password (it is only applied on first start). Either run `ALTER USER` inside the container or recreate the volume with `docker compose down -v` (this deletes local data).
 
 | Variable | Default | Purpose |
 |---|---|---|
