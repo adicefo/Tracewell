@@ -216,7 +216,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 ## Roadmap
 
 - [x] **Phase 0: Setup.** Maven multi-module skeleton, Angular app, Docker Compose, CI
-- [ ] **Phase 1: Data layer.** Flyway migrations and indexes, repository tests
+- [x] **Phase 1: Data layer.** Flyway migrations and indexes, repository tests
 - [ ] **Phase 2: Auth, projects, API keys**
 - [ ] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
 - [ ] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
