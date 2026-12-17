@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 0, project setup).** The skeleton builds and runs, but most features below are planned, not implemented yet. See [Roadmap](#roadmap).
+> **Status: early development (Phase 2 done).** Accounts, login, projects and API keys work over the API. Log ingestion, querying and the web UI are next. See [Roadmap](#roadmap).
 
 ---
 
@@ -18,6 +18,7 @@ Create a project, get an API key, point your app at Tracewell (over plain HTTP o
 - [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
 - [Configuration](#configuration)
+- [Using the API](#using-the-api)
 - [Sending logs](#sending-logs)
 - [Project structure](#project-structure)
 - [Development](#development)
@@ -135,11 +136,52 @@ Settings come from environment variables. Both Docker Compose and the backend al
 | `TRACEWELL_DB_USERNAME` | `tracewell` | Database user |
 | `TRACEWELL_DB_PASSWORD` | `tracewell` | Database password (**change outside local dev**) |
 | `TRACEWELL_PORT` | `8080` | Backend HTTP port |
+| `TRACEWELL_JWT_SECRET` | *(empty)* | Base64 key for signing login tokens, at least 32 bytes decoded (`openssl rand -base64 48`). **Set it outside local dev:** when empty, a random key is generated on each start, so every login ends when the server restarts. |
+| `TRACEWELL_JWT_TTL` | `1h` | How long a login token stays valid (`15m`, `1h`, ...). There are no refresh tokens; the UI logs in again. |
+| `TRACEWELL_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated browser origins allowed to call the API from another origin. Empty means same-origin only, which is all local dev needs. `*` is rejected at startup. |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
-More settings (JWT, ingestion limits, queue size, flush interval, rate limits, retention) will be added and documented here in later phases.
+More settings (ingestion limits, queue size, flush interval, rate limits, retention) will be added and documented here in later phases.
 
 Planned ingestion limits (configurable): 1 MB request body, 500 entries per batch, messages truncated at 32 KB, stack traces truncated at 64 KB, 20 properties per entry.
+
+## Using the API
+
+All endpoints live under `/api` and speak JSON. Errors are [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) problem details (`application/problem+json`); validation errors add an `errors` object with one message per field. Timestamps are ISO-8601 UTC.
+
+```bash
+API=http://localhost:8080/api
+
+# Create an account (emails are case-insensitive; passwords need 8 to 72 bytes)
+curl -X POST $API/auth/register -H "Content-Type: application/json" \
+  -d '{"email": "me@example.com", "password": "a long password"}'
+
+# Log in: returns {"accessToken": "...", "tokenType": "Bearer", "expiresAt": "..."}
+TOKEN=$(curl -s -X POST $API/auth/login -H "Content-Type: application/json" \
+  -d '{"email": "me@example.com", "password": "a long password"}' | jq -r .accessToken)
+
+# Create a project, then an API key for it
+curl -X POST $API/projects -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "checkout-service"}'
+curl -X POST $API/projects/<projectId>/keys -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "production"}'
+```
+
+The key-creation response is the **only** time the full key (`tw_...`) is returned. Store it somewhere safe; afterwards the API shows only its prefix.
+
+| Method and path | Auth | Purpose |
+|---|---|---|
+| `POST /api/auth/register` | none | Create an account (`201`, `409` if the email is taken) |
+| `POST /api/auth/login` | none | Get a JWT (`401` for a wrong email or password, same message for both) |
+| `GET /api/projects` | JWT | Your projects, oldest first |
+| `POST /api/projects` | JWT | Create a project (`201` with `Location`) |
+| `GET /api/projects/{id}` | JWT | One project |
+| `DELETE /api/projects/{id}` | JWT | Delete a project with all its keys and logs (`204`) |
+| `GET /api/projects/{id}/keys` | JWT | The project's keys (prefix, created, last used, revoked; never the key) |
+| `POST /api/projects/{id}/keys` | JWT | Create a key, returned once in full (`201`) |
+| `DELETE /api/projects/{id}/keys/{keyId}` | JWT | Revoke a key (`204`; revoking twice is fine) |
+
+A project that belongs to someone else answers `404`, exactly like one that doesn't exist.
 
 ## Sending logs
 
@@ -202,7 +244,9 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **Backpressure instead of blocking.** A full queue returns `429` with `Retry-After`, so clients (including the appender) can back off and slow traffic can't take the server down.
 - **One PostgreSQL database for everything.** Full-text search uses a GIN index on `to_tsvector('simple', message)`, and custom properties are `jsonb` with a `jsonb_path_ops` GIN index. No separate search engine to run.
 - **Keyset pagination.** An `(project_id, timestamp DESC, id DESC)` index serves both the default view and the "load more" cursor. Offset pagination slows down on large tables and skips or repeats rows while new logs arrive.
-- **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys.
+- **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys. A fast hash is fine here (unlike for passwords) because a key is 32 random bytes: there is nothing to guess.
+- **Stateless JWT login, signed with HS256.** The backend both issues and checks the tokens, so one shared secret is enough; RSA key pairs only pay off when other services must verify tokens. Tokens are short-lived and there is no refresh token or server-side session. **Trade-off:** a token can't be revoked before it expires, so a short TTL keeps that window small.
+- **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
 
 ## Privacy and security
 
@@ -210,14 +254,16 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 
 - Never commit real secrets. Copy `.env.example` to `.env` (git-ignored) and set strong values outside local development.
 - API keys are shown once at creation, stored hashed, and can be revoked.
-- Passwords are hashed with BCrypt.
+- Passwords are hashed with BCrypt. Failed logins give the same answer, and take about the same time, whether or not the email has an account.
+- Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
+- CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
 - Log content is treated as untrusted and is never rendered as HTML in the UI.
 
 ## Roadmap
 
 - [x] **Phase 0: Setup.** Maven multi-module skeleton, Angular app, Docker Compose, CI
 - [x] **Phase 1: Data layer.** Flyway migrations and indexes, repository tests
-- [ ] **Phase 2: Auth, projects, API keys**
+- [x] **Phase 2: Auth, projects, API keys.** Register/login (JWT), owner-scoped projects, hashed API keys with revocation
 - [ ] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
 - [ ] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
 - [ ] **Phase 5: Logback appender and demo app**

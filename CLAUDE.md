@@ -174,7 +174,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 
 - [x] Phase 0: Setup (1 day). Maven multi-module skeleton, Angular app, Docker Compose with Postgres, `.env.example`, GitHub Actions workflow that runs `./mvnw verify` and the frontend build, `.gitignore`, README stub.
 - [x] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
-- [ ] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
+- [x] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
 - [ ] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
 - [ ] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
 - [ ] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
@@ -196,13 +196,23 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 1 done (2026-12-14). Next: Phase 2 (auth, projects, API keys).
+Phase 2 done (2026-12-17). Next: Phase 3 (ingestion API).
+
+Phase 2 delivered: `POST /api/auth/register|login` (BCrypt, HS256 JWT), project CRUD (`GET|POST /api/projects`, `GET|DELETE /api/projects/{id}`), API keys (`GET|POST /api/projects/{id}/keys`, `DELETE .../keys/{keyId}` revokes). `common.config.SecurityConfig` (stateless, CORS from `tracewell.cors.allowed-origins`), `common.error.ApiExceptionHandler` (problem details with an `errors` field map) and `ProblemAuthenticationEntryPoint` (401 problem JSON). API tests in `ApiTestSupport` subclasses (MockMvc, real JWTs, Testcontainers): auth, project isolation, key isolation, hashing, revocation. 61 backend tests.
+
+Phase 3 notes: `ApiKeys.prefixOf(key)` + `ApiKeyRepository.findByKeyPrefix` + compare `ApiKeys.hash(key)` (use `MessageDigest.isEqual`) + `isRevoked()`. `/api/ingest` is currently behind JWT auth in `SecurityConfig`: give it its own API-key authentication there.
 
 Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__create_log_entries.sql` with the four `log_entries` indexes; JPA entities and repositories `auth.User/UserRepository`, `project.Project/ProjectRepository` (owner-scoped finders), `apikey.ApiKey/ApiKeyRepository` (prefix lookup, project-scoped finders, `touchLastUsed`); `@DataJpaTest` repository tests on Testcontainers plus `LogEntriesSchemaTest` (constraints, cascades, and EXPLAIN checks that explorer query shapes use the indexes). 21 backend tests.
 
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- JWT via `spring-boot-starter-security-oauth2-resource-server` (Spring Security's Nimbus-based `JwtEncoder`/`JwtDecoder`), HS256, issuer `tracewell`, subject = user id, claim `email`. Config `tracewell.auth.jwt-secret` (base64, >= 32 bytes; blank = random key per start, with a WARN) and `tracewell.auth.jwt-ttl` (default 1h). No refresh tokens.
+- Passwords: `PasswordEncoderFactories.createDelegatingPasswordEncoder()` (stored as `{bcrypt}...`). Max 72 bytes (BCrypt limit), min 8 chars. Login runs BCrypt against a dummy hash for unknown emails (no timing-based user enumeration) and gives one message for both failure cases.
+- API key format: `tw_` + base64url(32 SecureRandom bytes) = 46 chars; `key_prefix` = first 12 chars; `key_hash` = hex SHA-256 of the whole key (see `apikey.ApiKeys`).
+- Ownership: `ProjectService.requireOwned(ownerId, projectId)` is the check every project-scoped feature runs first. Another user's project returns 404 (never 403). Controllers get the user id with `@AuthenticationPrincipal Jwt` + `CurrentUser.id(jwt)`.
+- Expected failures are thrown as `ResponseStatusException` from services and rendered as problem details by `ApiExceptionHandler`; unexpected ones become a generic 500 problem (logged, no internals leaked).
+- CORS: off unless `tracewell.cors.allowed-origins` lists origins; `*` fails startup.
 - Java 21 LTS rather than 25: the local JDK is 23, which cannot compile for 25. Moving to 25 later only means changing `java.version` and the CI `java-version`.
 - Spring Boot 4.2.0 (uses the Boot 4 modular starters, e.g. `spring-boot-starter-webmvc`, `spring-boot-starter-flyway`, `*-test` starters).
 - Compose Postgres is published on host port 15432 (5432 and 5433 are taken on the dev machine). Defaults in `application.yml` and `.env.example` match.
