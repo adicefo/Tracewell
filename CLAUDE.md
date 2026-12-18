@@ -175,7 +175,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 - [x] Phase 0: Setup (1 day). Maven multi-module skeleton, Angular app, Docker Compose with Postgres, `.env.example`, GitHub Actions workflow that runs `./mvnw verify` and the frontend build, `.gitignore`, README stub.
 - [x] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
 - [x] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
-- [ ] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
+- [x] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
 - [ ] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
 - [ ] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
 - [ ] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
@@ -196,17 +196,23 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 2 done (2026-12-17). Next: Phase 3 (ingestion API).
+Phase 3 done (2026-12-18). Next: Phase 4 (query API).
+
+Phase 3 delivered: `POST /api/ingest` with body `{"entries": [...]}` -> `202 {"accepted": n}`. Second `SecurityFilterChain` (`@Order(1)`, matcher `/api/ingest`) with `apikey.ApiKeyAuthenticationFilter` + `ApiKeyAuthenticator` (prefix lookup, constant-time hash compare, revoked check, `last_used_at` touched at most once a minute); principal is `apikey.AuthenticatedApiKey(keyId, projectId)`; JWTs are not accepted there. `ingest` package: `IngestBodyLimitFilter` (413, also for chunked bodies), `IngestRateLimiter` (Bucket4j per key), `IngestService` (limits, normalization), `LogEntryQueue` (semaphore-bounded, whole batch or nothing, space released only after the write), `LogBatchWriter` (one thread, SmartLifecycle, JdbcTemplate batch insert in a transaction, row-by-row fallback on data errors, drains the queue on shutdown). `common.error.ProblemWriter` (problem JSON from filters) and `TooManyRequestsException` (429 + `Retry-After`). 85 backend tests.
+
+Phase 4 notes: query `log_entries` with JdbcTemplate; `ProjectService.requireOwned` first. Ingested rows have `level` upper-case, blank `service`/`logger` stored as NULL, `properties` a flat string->string JSON object (so `prop=key=value` maps to `properties @> '{"key":"value"}'`).
 
 Phase 2 delivered: `POST /api/auth/register|login` (BCrypt, HS256 JWT), project CRUD (`GET|POST /api/projects`, `GET|DELETE /api/projects/{id}`), API keys (`GET|POST /api/projects/{id}/keys`, `DELETE .../keys/{keyId}` revokes). `common.config.SecurityConfig` (stateless, CORS from `tracewell.cors.allowed-origins`), `common.error.ApiExceptionHandler` (problem details with an `errors` field map) and `ProblemAuthenticationEntryPoint` (401 problem JSON). API tests in `ApiTestSupport` subclasses (MockMvc, real JWTs, Testcontainers): auth, project isolation, key isolation, hashing, revocation. 61 backend tests.
-
-Phase 3 notes: `ApiKeys.prefixOf(key)` + `ApiKeyRepository.findByKeyPrefix` + compare `ApiKeys.hash(key)` (use `MessageDigest.isEqual`) + `isRevoked()`. `/api/ingest` is currently behind JWT auth in `SecurityConfig`: give it its own API-key authentication there.
 
 Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__create_log_entries.sql` with the four `log_entries` indexes; JPA entities and repositories `auth.User/UserRepository`, `project.Project/ProjectRepository` (owner-scoped finders), `apikey.ApiKey/ApiKeyRepository` (prefix lookup, project-scoped finders, `touchLastUsed`); `@DataJpaTest` repository tests on Testcontainers plus `LogEntriesSchemaTest` (constraints, cascades, and EXPLAIN checks that explorer query shapes use the indexes). 21 backend tests.
 
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- Ingestion payload is an envelope `{"entries": [...]}` (not a bare array). Entry fields: `timestamp` (optional, defaults to receive time), `level` (required, case-insensitive), `service` (<=200), `logger` (<=500), `message` (required), `exceptionClass` (<=500), `stackTrace`, `properties` (string->string, key <=100, value <=1024 chars). Unknown fields (e.g. `projectId`) are ignored: the key decides the project.
+- Ingestion order: API key (401) -> body size (413) -> Bean Validation (400) -> rate limit (429) -> batch size / property count (400) -> queue (429). Batches are all-or-nothing. Message/stack trace truncation counts characters; NUL characters are stripped (PostgreSQL rejects them).
+- Ingestion config under `tracewell.ingest.*` (`IngestProperties`); rate limit counts requests, default burst 100, refill 20/s per key. Bucket4j `com.bucket4j:bucket4j_jdk17-core` (version pinned in backend pom).
+- The batch writer never logs log content or exception messages (PostgreSQL batch errors echo inserted values): only counts, exception type and SQLState. A batch failing because the DB is unavailable is dropped (documented trade-off).
 - JWT via `spring-boot-starter-security-oauth2-resource-server` (Spring Security's Nimbus-based `JwtEncoder`/`JwtDecoder`), HS256, issuer `tracewell`, subject = user id, claim `email`. Config `tracewell.auth.jwt-secret` (base64, >= 32 bytes; blank = random key per start, with a WARN) and `tracewell.auth.jwt-ttl` (default 1h). No refresh tokens.
 - Passwords: `PasswordEncoderFactories.createDelegatingPasswordEncoder()` (stored as `{bcrypt}...`). Max 72 bytes (BCrypt limit), min 8 chars. Login runs BCrypt against a dummy hash for unknown emails (no timing-based user enumeration) and gives one message for both failure cases.
 - API key format: `tw_` + base64url(32 SecureRandom bytes) = 46 chars; `key_prefix` = first 12 chars; `key_hash` = hex SHA-256 of the whole key (see `apikey.ApiKeys`).

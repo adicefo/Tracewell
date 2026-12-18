@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 2 done).** Accounts, login, projects and API keys work over the API. Log ingestion, querying and the web UI are next. See [Roadmap](#roadmap).
+> **Status: early development (Phase 3 done).** Accounts, login, projects, API keys and log ingestion work over the API. Querying and the web UI are next. See [Roadmap](#roadmap).
 
 ---
 
@@ -139,11 +139,19 @@ Settings come from environment variables. Both Docker Compose and the backend al
 | `TRACEWELL_JWT_SECRET` | *(empty)* | Base64 key for signing login tokens, at least 32 bytes decoded (`openssl rand -base64 48`). **Set it outside local dev:** when empty, a random key is generated on each start, so every login ends when the server restarts. |
 | `TRACEWELL_JWT_TTL` | `1h` | How long a login token stays valid (`15m`, `1h`, ...). There are no refresh tokens; the UI logs in again. |
 | `TRACEWELL_CORS_ALLOWED_ORIGINS` | *(empty)* | Comma-separated browser origins allowed to call the API from another origin. Empty means same-origin only, which is all local dev needs. `*` is rejected at startup. |
+| `TRACEWELL_INGEST_MAX_BODY_SIZE` | `1MB` | Larger ingestion requests get `413` |
+| `TRACEWELL_INGEST_MAX_BATCH_SIZE` | `500` | Most entries per ingestion request |
+| `TRACEWELL_INGEST_MAX_MESSAGE_LENGTH` | `32768` | Messages are cut to this many characters |
+| `TRACEWELL_INGEST_MAX_STACK_TRACE_LENGTH` | `65536` | Stack traces are cut to this many characters |
+| `TRACEWELL_INGEST_MAX_PROPERTIES` | `20` | Most custom properties per entry |
+| `TRACEWELL_INGEST_QUEUE_CAPACITY` | `10000` | Entries accepted but not yet written. When full, ingestion returns `429`. Must be at least the max batch size. |
+| `TRACEWELL_INGEST_FLUSH_SIZE` | `500` | The background writer inserts once this many entries are waiting... |
+| `TRACEWELL_INGEST_FLUSH_INTERVAL` | `1s` | ...or this long after the oldest one arrived |
+| `TRACEWELL_INGEST_RATE_LIMIT_CAPACITY` | `100` | Requests per API key allowed in a burst |
+| `TRACEWELL_INGEST_RATE_LIMIT_REFILL_TOKENS` / `..._REFILL_PERIOD` | `20` / `1s` | Sustained rate per API key: this many requests per period |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
-More settings (ingestion limits, queue size, flush interval, rate limits, retention) will be added and documented here in later phases.
-
-Planned ingestion limits (configurable): 1 MB request body, 500 entries per batch, messages truncated at 32 KB, stack traces truncated at 64 KB, 20 properties per entry.
+More settings (retention) will be added and documented here in later phases.
 
 ## Using the API
 
@@ -180,34 +188,53 @@ The key-creation response is the **only** time the full key (`tw_...`) is return
 | `GET /api/projects/{id}/keys` | JWT | The project's keys (prefix, created, last used, revoked; never the key) |
 | `POST /api/projects/{id}/keys` | JWT | Create a key, returned once in full (`201`) |
 | `DELETE /api/projects/{id}/keys/{keyId}` | JWT | Revoke a key (`204`; revoking twice is fine) |
+| `POST /api/ingest` | `X-API-Key` | Send a batch of log entries (`202`; see [Sending logs](#sending-logs)) |
 
 A project that belongs to someone else answers `404`, exactly like one that doesn't exist.
 
 ## Sending logs
 
-> Planned for phases 3 and 5. The API shape below may still change slightly.
-
-**HTTP**
+**HTTP.** Send a batch of entries with the project's API key in the `X-API-Key` header:
 
 ```bash
 curl -X POST http://localhost:8080/api/ingest \
   -H "X-API-Key: $TRACEWELL_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '[
-        {
-          "timestamp": "2026-01-01T12:00:00Z",
-          "level": "ERROR",
-          "service": "checkout",
-          "logger": "com.example.CheckoutService",
-          "message": "Payment failed",
-          "exceptionClass": "java.lang.IllegalStateException",
-          "stackTrace": "...",
-          "properties": { "orderId": "1234" }
-        }
-      ]'
+  -d '{
+        "entries": [
+          {
+            "timestamp": "2026-01-01T12:00:00Z",
+            "level": "ERROR",
+            "service": "checkout",
+            "logger": "com.example.CheckoutService",
+            "message": "Payment failed",
+            "exceptionClass": "java.lang.IllegalStateException",
+            "stackTrace": "...",
+            "properties": { "orderId": "1234" }
+          }
+        ]
+      }'
+# 202 {"accepted": 1}
 ```
 
-Levels: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`.
+| Field | Required | Notes |
+|---|---|---|
+| `level` | yes | `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL` (any case) |
+| `message` | yes | Cut to 32,768 characters |
+| `timestamp` | no | ISO-8601 event time; the server's receive time when missing |
+| `service`, `logger`, `exceptionClass` | no | Up to 200, 500 and 500 characters |
+| `stackTrace` | no | Cut to 65,536 characters |
+| `properties` | no | Up to 20 string key/value pairs (keys up to 100 characters, values up to 1,024) |
+
+The key decides the project; there is no project field. A batch is accepted or rejected as a whole:
+
+| Status | Meaning |
+|---|---|
+| `202` | Queued. The entries are written within about a second (`flush-interval`). |
+| `400` | Invalid JSON or entry, or more than 500 entries. `errors` names each bad field, e.g. `entries[3].level`. |
+| `401` | Missing, unknown or revoked API key. A login token (JWT) does not work here. |
+| `413` | Body over 1 MB. Send smaller batches. |
+| `429` | Rate limit for this key reached, or the server's queue is full. Wait `Retry-After` seconds and resend the same batch. |
 
 **Logback appender.** Add `tracewell-logback-appender` to your app and register the appender in `logback.xml` with your endpoint and API key. The `demo-app` module will show a complete working setup.
 
@@ -241,6 +268,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 ## Design decisions and trade-offs
 
 - **In-memory queue between the API and the database.** Ingestion stays fast and the request thread never waits on PostgreSQL. **Trade-off:** entries still in the queue are lost if the server crashes. The upgrade path is a durable buffer such as Redis Streams or Kafka. For a lightweight self-hosted tool, one service and one database matter more.
+- **Write failures.** A batch the database refuses because of bad data is retried row by row, so one bad entry doesn't drop the others. A batch that fails because the database is down is dropped and logged (without the log content), like a crash. Nothing is logged that could contain user data.
 - **Backpressure instead of blocking.** A full queue returns `429` with `Retry-After`, so clients (including the appender) can back off and slow traffic can't take the server down.
 - **One PostgreSQL database for everything.** Full-text search uses a GIN index on `to_tsvector('simple', message)`, and custom properties are `jsonb` with a `jsonb_path_ops` GIN index. No separate search engine to run.
 - **Keyset pagination.** An `(project_id, timestamp DESC, id DESC)` index serves both the default view and the "load more" cursor. Offset pagination slows down on large tables and skips or repeats rows while new logs arrive.
@@ -253,7 +281,8 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 > **Logs often contain personal data** (emails, IP addresses, user IDs, tokens accidentally logged). Redact or mask sensitive fields **before** sending them to Tracewell, and make sure your use complies with applicable data protection rules (for example GDPR).
 
 - Never commit real secrets. Copy `.env.example` to `.env` (git-ignored) and set strong values outside local development.
-- API keys are shown once at creation, stored hashed, and can be revoked.
+- API keys are shown once at creation, stored hashed, and can be revoked; a revoked key is refused on its next request.
+- Each API key can write only to its own project, and is rate-limited separately.
 - Passwords are hashed with BCrypt. Failed logins give the same answer, and take about the same time, whether or not the email has an account.
 - Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
 - CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
@@ -264,7 +293,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 0: Setup.** Maven multi-module skeleton, Angular app, Docker Compose, CI
 - [x] **Phase 1: Data layer.** Flyway migrations and indexes, repository tests
 - [x] **Phase 2: Auth, projects, API keys.** Register/login (JWT), owner-scoped projects, hashed API keys with revocation
-- [ ] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
+- [x] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
 - [ ] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
 - [ ] **Phase 5: Logback appender and demo app**
 - [ ] **Phase 6: Angular UI.** Login, projects and keys, log explorer
