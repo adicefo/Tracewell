@@ -71,4 +71,18 @@ public abstract class ApiTestSupport {
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(body, "$.id");
     }
+
+    /** Returns the response JSON of the created key (it holds the only copy of the full key). */
+    protected String createKey(String token, String projectId, String name) throws Exception {
+        return mvc.perform(withToken(json(post("/api/projects/{id}/keys", projectId), """
+                        {"name": "%s"}
+                        """.formatted(name)), token))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    /** Creates a key and returns the full key, ready for an {@code X-API-Key} header. */
+    protected String createApiKey(String token, String projectId) throws Exception {
+        return JsonPath.read(createKey(token, projectId, "test"), "$.key");
+    }
 }

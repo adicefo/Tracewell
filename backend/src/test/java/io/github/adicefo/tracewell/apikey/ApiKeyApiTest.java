@@ -155,13 +155,4 @@ class ApiKeyApiTest extends ApiTestSupport {
         mvc.perform(get("/api/projects/{id}/keys", UUID.randomUUID()))
                 .andExpect(status().isUnauthorized());
     }
-
-    /** Returns the response JSON of the created key (it holds the only copy of the full key). */
-    private String createKey(String token, String projectId, String name) throws Exception {
-        return mvc.perform(withToken(json(post("/api/projects/{id}/keys", projectId), """
-                        {"name": "%s"}
-                        """.formatted(name)), token))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-    }
 }
