@@ -176,7 +176,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 - [x] Phase 1: Data layer (1-1.5 days). Flyway migrations for users, projects, api_keys, log_entries with the indexes above. Repository tests with Testcontainers.
 - [x] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
 - [x] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
-- [ ] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
+- [x] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
 - [ ] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
 - [ ] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
 - [ ] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
@@ -196,11 +196,11 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 3 done (2026-12-18). Next: Phase 4 (query API).
+Phase 4 done (2026-12-21). Next: Phase 5 (Logback appender and demo app).
+
+Phase 4 delivered: `GET /api/projects/{id}/logs` -> `{"items": [...], "nextCursor": "..."|null}`, newest first. `query` package: `LogController`, `LogQueryRequest` (raw parameters, Bean Validation), `LogQueryService` (`requireOwned`, parsing into `LogFilter`, paging with `limit + 1` rows), `LogQueryRepository` (JdbcTemplate, only the set filters end up in the SQL; `buildStatement` is separate so `LogQueryIndexTest` can EXPLAIN it), `LogCursor`. `common.error.InvalidRequestException` (400 with an `errors` map, also used by ingestion). Type mismatches in parameters report "has an invalid format" instead of Spring's message. Milestone checked with curl against a running server. 125 backend tests.
 
 Phase 3 delivered: `POST /api/ingest` with body `{"entries": [...]}` -> `202 {"accepted": n}`. Second `SecurityFilterChain` (`@Order(1)`, matcher `/api/ingest`) with `apikey.ApiKeyAuthenticationFilter` + `ApiKeyAuthenticator` (prefix lookup, constant-time hash compare, revoked check, `last_used_at` touched at most once a minute); principal is `apikey.AuthenticatedApiKey(keyId, projectId)`; JWTs are not accepted there. `ingest` package: `IngestBodyLimitFilter` (413, also for chunked bodies), `IngestRateLimiter` (Bucket4j per key), `IngestService` (limits, normalization), `LogEntryQueue` (semaphore-bounded, whole batch or nothing, space released only after the write), `LogBatchWriter` (one thread, SmartLifecycle, JdbcTemplate batch insert in a transaction, row-by-row fallback on data errors, drains the queue on shutdown). `common.error.ProblemWriter` (problem JSON from filters) and `TooManyRequestsException` (429 + `Retry-After`). 85 backend tests.
-
-Phase 4 notes: query `log_entries` with JdbcTemplate; `ProjectService.requireOwned` first. Ingested rows have `level` upper-case, blank `service`/`logger` stored as NULL, `properties` a flat string->string JSON object (so `prop=key=value` maps to `properties @> '{"key":"value"}'`).
 
 Phase 2 delivered: `POST /api/auth/register|login` (BCrypt, HS256 JWT), project CRUD (`GET|POST /api/projects`, `GET|DELETE /api/projects/{id}`), API keys (`GET|POST /api/projects/{id}/keys`, `DELETE .../keys/{keyId}` revokes). `common.config.SecurityConfig` (stateless, CORS from `tracewell.cors.allowed-origins`), `common.error.ApiExceptionHandler` (problem details with an `errors` field map) and `ProblemAuthenticationEntryPoint` (401 problem JSON). API tests in `ApiTestSupport` subclasses (MockMvc, real JWTs, Testcontainers): auth, project isolation, key isolation, hashing, revocation. 61 backend tests.
 
@@ -209,6 +209,9 @@ Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__crea
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- Log query parameters: `from` inclusive, `to` exclusive; `level` takes several levels (comma-separated or repeated, any case); `service` exact; `q` uses `websearch_to_tsquery('simple', ...)` (whole words, `"phrases"`, `-exclusions`, never a syntax error); `prop` is one `key=value` split at the first `=`. Blank parameters count as absent. Invalid values are 400, including `limit` outside 1-200 (not clamped).
+- Log list items include the full `stackTrace` and `properties`, so there is no single-entry endpoint. `fingerprint` is not returned until phase 7.
+- The log cursor is base64url of (epoch second, nano, id), opaque but unsigned: the project scope applies to every query, so it grants no access.
 - Ingestion payload is an envelope `{"entries": [...]}` (not a bare array). Entry fields: `timestamp` (optional, defaults to receive time), `level` (required, case-insensitive), `service` (<=200), `logger` (<=500), `message` (required), `exceptionClass` (<=500), `stackTrace`, `properties` (string->string, key <=100, value <=1024 chars). Unknown fields (e.g. `projectId`) are ignored: the key decides the project.
 - Ingestion order: API key (401) -> body size (413) -> Bean Validation (400) -> rate limit (429) -> batch size / property count (400) -> queue (429). Batches are all-or-nothing. Message/stack trace truncation counts characters; NUL characters are stripped (PostgreSQL rejects them).
 - Ingestion config under `tracewell.ingest.*` (`IngestProperties`); rate limit counts requests, default burst 100, refill 20/s per key. Bucket4j `com.bucket4j:bucket4j_jdk17-core` (version pinned in backend pom).
