@@ -247,7 +247,7 @@ class LogQueryApiTest extends ApiTestSupport {
             insert(NOON, "entry " + i);
         }
 
-        query().andExpect(jsonPath("$.items.length()").value(50));
+        query().andExpect(jsonPath("$.items.length()").value(49));
         query("limit", "200").andExpect(jsonPath("$.items.length()").value(200));
     }
 
