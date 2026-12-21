@@ -1,6 +1,7 @@
 package io.github.adicefo.tracewell.ingest;
 
 import io.github.adicefo.tracewell.apikey.AuthenticatedApiKey;
+import io.github.adicefo.tracewell.common.error.InvalidRequestException;
 import io.github.adicefo.tracewell.common.error.TooManyRequestsException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -8,10 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ProblemDetail;
 import org.springframework.stereotype.Service;
-import org.springframework.web.ErrorResponseException;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -65,9 +63,7 @@ public class IngestService {
             }
         }
         if (!errors.isEmpty()) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Request validation failed");
-            problem.setProperty("errors", errors);
-            throw new ErrorResponseException(HttpStatus.BAD_REQUEST, problem, null);
+            throw new InvalidRequestException(errors);
         }
     }
 
