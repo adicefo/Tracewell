@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 3 done).** Accounts, login, projects, API keys and log ingestion work over the API. Querying and the web UI are next. See [Roadmap](#roadmap).
+> **Status: early development (Phase 4 done).** Accounts, login, projects, API keys, log ingestion and log queries work over the API. The Logback appender and the web UI are next. See [Roadmap](#roadmap).
 
 ---
 
@@ -20,6 +20,7 @@ Create a project, get an API key, point your app at Tracewell (over plain HTTP o
 - [Configuration](#configuration)
 - [Using the API](#using-the-api)
 - [Sending logs](#sending-logs)
+- [Querying logs](#querying-logs)
 - [Project structure](#project-structure)
 - [Development](#development)
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
@@ -189,6 +190,7 @@ The key-creation response is the **only** time the full key (`tw_...`) is return
 | `POST /api/projects/{id}/keys` | JWT | Create a key, returned once in full (`201`) |
 | `DELETE /api/projects/{id}/keys/{keyId}` | JWT | Revoke a key (`204`; revoking twice is fine) |
 | `POST /api/ingest` | `X-API-Key` | Send a batch of log entries (`202`; see [Sending logs](#sending-logs)) |
+| `GET /api/projects/{id}/logs` | JWT | Search and filter the project's logs (see [Querying logs](#querying-logs)) |
 
 A project that belongs to someone else answers `404`, exactly like one that doesn't exist.
 
@@ -238,6 +240,55 @@ The key decides the project; there is no project field. A batch is accepted or r
 
 **Logback appender.** Add `tracewell-logback-appender` to your app and register the appender in `logback.xml` with your endpoint and API key. The `demo-app` module will show a complete working setup.
 
+## Querying logs
+
+`GET /api/projects/{id}/logs` returns the project's entries, newest first. It uses the login token, not the API key:
+
+```bash
+# Errors of one service that mention a payment, for one order
+curl -G http://localhost:8080/api/projects/<projectId>/logs \
+  -H "Authorization: Bearer $TOKEN" \
+  -d level=ERROR,FATAL \
+  -d service=checkout \
+  -d from=2026-01-01T00:00:00Z \
+  --data-urlencode 'q=payment failed' \
+  --data-urlencode 'prop=orderId=1234'
+```
+
+```json
+{
+  "items": [
+    {
+      "id": 1,
+      "timestamp": "2026-01-01T12:00:00Z",
+      "receivedAt": "2026-01-01T12:00:00.412Z",
+      "level": "ERROR",
+      "service": "checkout",
+      "logger": "com.example.CheckoutService",
+      "message": "Payment failed",
+      "exceptionClass": "java.lang.IllegalStateException",
+      "stackTrace": "...",
+      "properties": { "orderId": "1234" }
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+All parameters are optional, and an entry must match every filter you set:
+
+| Parameter | Notes |
+|---|---|
+| `from`, `to` | ISO-8601 event time. `from` is inclusive, `to` is exclusive. |
+| `level` | One or more levels, any case: `level=ERROR,FATAL` |
+| `service` | Exact match |
+| `q` | Searches the message for whole words, any case. All words must appear; `"payment failed"` matches a phrase and `-timeout` excludes a word. |
+| `prop` | One custom property as `key=value`, exact match |
+| `limit` | Page size, 1 to 200 (default 50) |
+| `cursor` | The previous page's `nextCursor`. Keep the other parameters the same. |
+
+To load more, repeat the request with `cursor` until `nextCursor` is `null`. An invalid parameter returns `400` with an `errors` object naming it.
+
 ## Project structure
 
 ```
@@ -270,8 +321,9 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **In-memory queue between the API and the database.** Ingestion stays fast and the request thread never waits on PostgreSQL. **Trade-off:** entries still in the queue are lost if the server crashes. The upgrade path is a durable buffer such as Redis Streams or Kafka. For a lightweight self-hosted tool, one service and one database matter more.
 - **Write failures.** A batch the database refuses because of bad data is retried row by row, so one bad entry doesn't drop the others. A batch that fails because the database is down is dropped and logged (without the log content), like a crash. Nothing is logged that could contain user data.
 - **Backpressure instead of blocking.** A full queue returns `429` with `Retry-After`, so clients (including the appender) can back off and slow traffic can't take the server down.
-- **One PostgreSQL database for everything.** Full-text search uses a GIN index on `to_tsvector('simple', message)`, and custom properties are `jsonb` with a `jsonb_path_ops` GIN index. No separate search engine to run.
-- **Keyset pagination.** An `(project_id, timestamp DESC, id DESC)` index serves both the default view and the "load more" cursor. Offset pagination slows down on large tables and skips or repeats rows while new logs arrive.
+- **One PostgreSQL database for everything.** Full-text search uses a GIN index on `to_tsvector('simple', message)`, and custom properties are `jsonb` with a `jsonb_path_ops` GIN index. No separate search engine to run. **Trade-off:** search matches whole words, so `timeout` does not find `TimeoutException`.
+- **Keyset pagination.** An `(project_id, timestamp DESC, id DESC)` index serves both the default view and the "load more" cursor. Offset pagination slows down on large tables and skips or repeats rows while new logs arrive. The cursor is only a position (timestamp and id); every page checks project ownership again, so a cursor grants no access.
+- **Log pages include stack traces.** The UI can show an entry's details without a second request. **Trade-off:** a page of very large entries is a large response; a smaller `limit` helps.
 - **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys. A fast hash is fine here (unlike for passwords) because a key is 32 random bytes: there is nothing to guess.
 - **Stateless JWT login, signed with HS256.** The backend both issues and checks the tokens, so one shared secret is enough; RSA key pairs only pay off when other services must verify tokens. Tokens are short-lived and there is no refresh token or server-side session. **Trade-off:** a token can't be revoked before it expires, so a short TTL keeps that window small.
 - **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
@@ -294,7 +346,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 1: Data layer.** Flyway migrations and indexes, repository tests
 - [x] **Phase 2: Auth, projects, API keys.** Register/login (JWT), owner-scoped projects, hashed API keys with revocation
 - [x] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
-- [ ] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
+- [x] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
 - [ ] **Phase 5: Logback appender and demo app**
 - [ ] **Phase 6: Angular UI.** Login, projects and keys, log explorer
 - [ ] **Phase 9: Hardening and ship.** Retention job, deployment, screenshots → **`v0.1.0`**

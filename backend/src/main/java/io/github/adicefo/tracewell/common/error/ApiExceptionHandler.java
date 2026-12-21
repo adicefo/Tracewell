@@ -32,7 +32,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             MethodArgumentNotValidException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
         Map<String, String> errors = new TreeMap<>();
         for (FieldError error : ex.getBindingResult().getFieldErrors()) {
-            errors.putIfAbsent(error.getField(), error.getDefaultMessage());
+            // Type mismatches (query parameters like from=abc) carry Spring's message with Java class names.
+            errors.putIfAbsent(error.getField(),
+                    error.isBindingFailure() ? "has an invalid format" : error.getDefaultMessage());
         }
         ProblemDetail body = ex.getBody();
         body.setDetail("Request validation failed");
