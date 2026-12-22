@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 4 done).** Accounts, login, projects, API keys, log ingestion and log queries work over the API. The Logback appender and the web UI are next. See [Roadmap](#roadmap).
+> **Status: early development (Phase 5 done).** Accounts, login, projects, API keys, log ingestion and log queries work over the API, and Java apps can send their logs with the Logback appender (see the demo app). The web UI is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -113,7 +113,7 @@ cp .env.example .env
 docker compose up -d db
 
 # 3. Start the backend on http://localhost:8080
-./mvnw -pl backend spring-boot:run
+./mvnw -pl backend -am spring-boot:run
 
 # 4. In another terminal, start the web UI on http://localhost:4200
 cd frontend
@@ -123,11 +123,13 @@ npm start
 
 The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.json`), so the browser talks to one origin.
 
-**No Docker Compose?** `./mvnw -pl backend spring-boot:test-run` starts the backend against a throwaway PostgreSQL container from Testcontainers (Docker is still needed).
+`-am` builds the modules the backend depends on (the Logback appender, used by one of its tests) in the same run, so nothing has to be installed into `~/.m2` first.
+
+**No Docker Compose?** `./mvnw -pl backend -am spring-boot:test-run` starts the backend against a throwaway PostgreSQL container from Testcontainers (Docker is still needed).
 
 ## Configuration
 
-Settings come from environment variables. Both Docker Compose and the backend also read the repo-root `.env` file if it exists, so one file configures the whole local stack, and real environment variables take precedence over it. Without either, the local-development defaults in `backend/src/main/resources/application.yml` apply. App-specific settings live under the `tracewell.*` prefix. The full list is in [`.env.example`](.env.example).
+Settings come from environment variables. Docker Compose, the backend and the demo app also read the repo-root `.env` file if it exists, so one file configures the whole local stack, and real environment variables take precedence over it. Without either, the local-development defaults in `backend/src/main/resources/application.yml` apply. App-specific settings live under the `tracewell.*` prefix. The full list is in [`.env.example`](.env.example).
 
 > If you change `POSTGRES_PASSWORD` after the database container was first created, Postgres keeps the old password (it is only applied on first start). Either run `ALTER USER` inside the container or recreate the volume with `docker compose down -v` (this deletes local data).
 
@@ -150,6 +152,7 @@ Settings come from environment variables. Both Docker Compose and the backend al
 | `TRACEWELL_INGEST_FLUSH_INTERVAL` | `1s` | ...or this long after the oldest one arrived |
 | `TRACEWELL_INGEST_RATE_LIMIT_CAPACITY` | `100` | Requests per API key allowed in a burst |
 | `TRACEWELL_INGEST_RATE_LIMIT_REFILL_TOKENS` / `..._REFILL_PERIOD` | `20` / `1s` | Sustained rate per API key: this many requests per period |
+| `TRACEWELL_URL` / `TRACEWELL_API_KEY` / `TRACEWELL_DEMO_INTERVAL` | `http://localhost:8080` / *(empty)* / `2s` | Demo app only: where to send logs, the project's API key, how often an order is simulated |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
 More settings (retention) will be added and documented here in later phases.
@@ -238,7 +241,78 @@ The key decides the project; there is no project field. A batch is accepted or r
 | `413` | Body over 1 MB. Send smaller batches. |
 | `429` | Rate limit for this key reached, or the server's queue is full. Wait `Retry-After` seconds and resend the same batch. |
 
-**Logback appender.** Add `tracewell-logback-appender` to your app and register the appender in `logback.xml` with your endpoint and API key. The `demo-app` module will show a complete working setup.
+### Logback appender
+
+`tracewell-logback-appender` is a small library for Java apps that log through SLF4J and Logback (Spring Boot does by default). It needs nothing besides Logback itself, which your app already has. It is not on Maven Central yet; `./mvnw -pl sdk/logback-appender -am install` puts it in your local Maven repository:
+
+```xml
+<dependency>
+    <groupId>io.github.adicefo</groupId>
+    <artifactId>tracewell-logback-appender</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+Then register it in `logback.xml` (or `logback-spring.xml` in Spring Boot), next to your console appender:
+
+```xml
+<configuration>
+    <!-- Plain Logback only: stop (and flush) the appender when the JVM exits. Spring Boot does this itself. -->
+    <shutdownHook/>
+
+    <appender name="TRACEWELL" class="io.github.adicefo.tracewell.logback.TracewellAppender">
+        <url>http://localhost:8080</url>
+        <apiKey>${TRACEWELL_API_KEY}</apiKey>
+        <service>checkout</service>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="TRACEWELL"/>
+    </root>
+</configuration>
+```
+
+Each event becomes one entry: its time, level, formatted message and logger name, the exception class and full stack trace (with causes) if there is one, and the MDC as `properties`. So after `MDC.put("orderId", "1234")`, that order's lines can be found with `prop=orderId=1234`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `url` | *(required)* | Base URL of the Tracewell backend; the appender posts to `<url>/api/ingest` |
+| `apiKey` | *(required)* | The project's API key (`tw_...`). Keep it out of the file, e.g. `${TRACEWELL_API_KEY}` |
+| `service` | *(none)* | Sent as every entry's `service` |
+| `queueSize` | `10000` | Events buffered while waiting to be sent. When full, new events are dropped. |
+| `batchSize` / `maxBatchBytes` | `500` / `1000000` | Most events and bytes per request (the server accepts 500 entries and 1 MB) |
+| `flushIntervalMillis` | `1000` | How long a partly filled batch waits for more events |
+| `maxRetries` / `retryDelayMillis` | `3` / `1000` | Retries after a network error, `429` or `5xx`. The delay doubles each time; the server's `Retry-After` wins. |
+| `timeoutMillis` | `10000` | Connect and request timeout |
+| `shutdownTimeoutMillis` | `5000` | How long stopping may take to send what is still buffered |
+| `includeMdc` | `true` | Send the MDC as properties (at most 20 per entry) |
+
+How it behaves:
+
+- **Your app comes first.** Logging only puts the event into a bounded in-memory buffer; a background thread makes the HTTP calls. If Tracewell is slow or down, the buffer fills up and further events are **dropped**, rather than slowing your app down or using more memory.
+- **Failures never reach your code.** A batch that still fails after the retries is dropped. A batch the server refuses (`400`, `401`, `413`) is dropped at once, because sending it again can't help. A missing `url` or `apiKey` turns the appender off with a warning instead of failing your app's startup.
+- **Fields are cut to the server's limits before sending** (message 32,768 characters, stack trace 65,536, logger 500, 20 properties), so one unusual event can't get its whole batch rejected.
+- **On shutdown** the appender sends what is still buffered, for up to `shutdownTimeoutMillis`. Events still buffered when the process crashes or is killed are lost.
+- **Problems are reported as Logback status warnings**, e.g. `Tracewell appender [TRACEWELL] dropped 12 log events: HTTP 401 (unknown or revoked API key)`, never with log content or the key. Logback doesn't print these unless a status listener is registered. The demo app has a small one that prints warnings to the console ([`WarningStatusListener`](demo-app/src/main/java/io/github/adicefo/tracewell/demo/WarningStatusListener.java)).
+
+### Demo app
+
+`demo-app` is a pretend web shop. Every 2 seconds it places a random order and logs it the way a real service would: DEBUG details, INFO for placed orders, WARN for low stock and slow payments, and ERROR with exceptions for payment timeouts, declined cards and a deliberate `NullPointerException`. Each order's lines carry `orderId`, `customerId` and `region` in the MDC. The whole Tracewell setup is [`logback-spring.xml`](demo-app/src/main/resources/logback-spring.xml) plus two properties in [`application.yml`](demo-app/src/main/resources/application.yml).
+
+```bash
+# 1. With the backend running, create an account, a project and a key (see "Using the API")
+# 2. Put the key in .env (the demo reads the repo-root .env, like the backend) or export it
+echo "TRACEWELL_API_KEY=tw_..." >> .env
+
+# 3. Run the demo; stop it with Ctrl+C
+./mvnw -pl demo-app -am spring-boot:run
+
+# 4. See what arrived, e.g. only the errors
+curl -G http://localhost:8080/api/projects/<projectId>/logs -H "Authorization: Bearer $TOKEN" -d level=ERROR
+```
+
+Without an API key the demo still runs, but only logs to the console.
 
 ## Querying logs
 
@@ -293,7 +367,7 @@ To load more, repeat the request with `cursor` until `nextCursor` is `null`. An 
 
 ```
 backend/               Spring Boot app: API, ingestion, query (package io.github.adicefo.tracewell)
-sdk/logback-appender/  Logback appender library (no Spring dependency)
+sdk/logback-appender/  Logback appender library (no dependencies besides Logback)
 demo-app/              Demo Spring Boot app that sends logs through the appender
 frontend/              Angular web UI
 docs/                  Architecture notes, screenshots, demo GIF
@@ -307,12 +381,13 @@ The backend is organized by feature rather than by layer: `auth`, `project`, `ap
 
 ```bash
 ./mvnw verify                         # build + all backend and SDK tests (needs Docker)
-./mvnw -pl backend spring-boot:run       # run the backend
+./mvnw -pl backend -am spring-boot:run   # run the backend
+./mvnw -pl demo-app -am spring-boot:run  # run the demo app (needs TRACEWELL_API_KEY)
 cd frontend && npm test               # frontend unit tests (Vitest, single run)
 cd frontend && npm run build          # production build of the UI
 ```
 
-Tests run against a real PostgreSQL in Testcontainers. The database is never mocked.
+Tests run against a real PostgreSQL in Testcontainers. The database is never mocked. The appender's own tests use a small fake ingest server (the JDK's built-in `HttpServer`). One backend test sends logs through the real appender to the real backend, so a change to the ingestion format that breaks the appender fails the build.
 
 CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on every push to `main` and on every pull request.
 
@@ -320,6 +395,8 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 
 - **In-memory queue between the API and the database.** Ingestion stays fast and the request thread never waits on PostgreSQL. **Trade-off:** entries still in the queue are lost if the server crashes. The upgrade path is a durable buffer such as Redis Streams or Kafka. For a lightweight self-hosted tool, one service and one database matter more.
 - **Write failures.** A batch the database refuses because of bad data is retried row by row, so one bad entry doesn't drop the others. A batch that fails because the database is down is dropped and logged (without the log content), like a crash. Nothing is logged that could contain user data.
+- **The appender drops events rather than block or buffer without limit.** A monitoring library must never be the reason an app is slow or runs out of memory. So when Tracewell is unreachable for a long time, the newest events are lost (and counted). **Trade-off:** an outage of Tracewell leaves a gap in its logs; your app's console or file logs still have everything.
+- **The appender has no dependencies of its own.** It uses the JDK's HTTP client and writes its JSON by hand (a few lines of escaping), so adding it can never cause a version conflict with your app's Jackson or HTTP client.
 - **Backpressure instead of blocking.** A full queue returns `429` with `Retry-After`, so clients (including the appender) can back off and slow traffic can't take the server down.
 - **One PostgreSQL database for everything.** Full-text search uses a GIN index on `to_tsvector('simple', message)`, and custom properties are `jsonb` with a `jsonb_path_ops` GIN index. No separate search engine to run. **Trade-off:** search matches whole words, so `timeout` does not find `TimeoutException`.
 - **Keyset pagination.** An `(project_id, timestamp DESC, id DESC)` index serves both the default view and the "load more" cursor. Offset pagination slows down on large tables and skips or repeats rows while new logs arrive. The cursor is only a position (timestamp and id); every page checks project ownership again, so a cursor grants no access.
@@ -335,6 +412,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - Never commit real secrets. Copy `.env.example` to `.env` (git-ignored) and set strong values outside local development.
 - API keys are shown once at creation, stored hashed, and can be revoked; a revoked key is refused on its next request.
 - Each API key can write only to its own project, and is rate-limited separately.
+- The Logback appender sends the MDC with every event. Keep secrets and personal data out of the MDC, or set `includeMdc` to `false`. The appender's own warnings never contain the API key or log content.
 - Passwords are hashed with BCrypt. Failed logins give the same answer, and take about the same time, whether or not the email has an account.
 - Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
 - CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
@@ -347,7 +425,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 2: Auth, projects, API keys.** Register/login (JWT), owner-scoped projects, hashed API keys with revocation
 - [x] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
 - [x] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
-- [ ] **Phase 5: Logback appender and demo app**
+- [x] **Phase 5: Logback appender and demo app.** Async batching appender with retries and drop-on-overload, demo shop app
 - [ ] **Phase 6: Angular UI.** Login, projects and keys, log explorer
 - [ ] **Phase 9: Hardening and ship.** Retention job, deployment, screenshots → **`v0.1.0`**
 - [ ] **Phase 7: Error grouping** → `v0.2.0`

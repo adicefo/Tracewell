@@ -61,9 +61,10 @@ Keep these accurate.
 
 ```
 docker compose up -d db                     # start local PostgreSQL (host port 15432)
-./mvnw -pl backend spring-boot:run          # run the backend on :8080
-./mvnw -pl backend spring-boot:test-run     # run the backend against a Testcontainers Postgres instead
-./mvnw verify                               # build + all backend/sdk tests (needs Docker)
+./mvnw -pl backend -am spring-boot:run      # run the backend on :8080 (-am: builds the SDK, a backend test dependency)
+./mvnw -pl backend -am spring-boot:test-run # run the backend against a Testcontainers Postgres instead
+./mvnw -pl demo-app -am spring-boot:run     # run the demo app (needs TRACEWELL_API_KEY, env or .env)
+./mvnw verify                               # build + all backend/sdk/demo tests (needs Docker)
 cd frontend && npm ci && npm start          # Angular dev server on :4200, proxies /api to :8080
 cd frontend && npm test                     # frontend tests (Vitest, single run)
 cd frontend && npm run build                # frontend production build
@@ -177,7 +178,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 - [x] Phase 2: Auth, projects, keys (2 days). Register/login with JWT, project CRUD scoped to owner, API key creation (hashed, shown once) and revocation.
 - [x] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
 - [x] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
-- [ ] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
+- [x] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
 - [ ] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
 - [ ] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
 - [ ] Phase 7: Feature 1, error grouping (2 days). Fingerprint from exception class plus normalized top stack frames (or normalized message when no exception), compute at ingestion, `error_groups` table, group list and drill-down in UI. Tag `v0.2.0`.
@@ -196,7 +197,9 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 4 done (2026-12-21). Next: Phase 5 (Logback appender and demo app).
+Phase 5 done (2026-12-22). Next: Phase 6 (Angular UI).
+
+Phase 5 delivered: `sdk/logback-appender` package `io.github.adicefo.tracewell.logback`: `TracewellAppender` (public; config setters, bounded `ArrayBlockingQueue`, one daemon sender thread, batching by count/bytes/interval, retries with backoff and `Retry-After`, drop counting via `getDroppedEvents()`, flush on `stop()`), `EntryJson` (event -> entry JSON, truncation to server limits, MDC -> properties), `IngestClient` (JDK `HttpClient`, classifies SENT/RETRY/REJECTED). SDK tests use `FakeTracewell` (JDK `HttpServer`). Backend `ingest.LogbackAppenderIngestTest` sends through the real appender to the real server (random port) and reads back via the query API. `demo-app`: pretend shop (`OrderSimulator` scheduled, `InventoryService`, `PaymentService`, `DiscountService` with a deliberate NPE), MDC `orderId`/`customerId`/`region`, `logback-spring.xml` with `springProperty`, `WarningStatusListener` prints Logback WARN+ statuses. Manually checked: demo -> backend -> curl query. 127 backend, 20 SDK, 4 demo tests.
 
 Phase 4 delivered: `GET /api/projects/{id}/logs` -> `{"items": [...], "nextCursor": "..."|null}`, newest first. `query` package: `LogController`, `LogQueryRequest` (raw parameters, Bean Validation), `LogQueryService` (`requireOwned`, parsing into `LogFilter`, paging with `limit + 1` rows), `LogQueryRepository` (JdbcTemplate, only the set filters end up in the SQL; `buildStatement` is separate so `LogQueryIndexTest` can EXPLAIN it), `LogCursor`. `common.error.InvalidRequestException` (400 with an `errors` map, also used by ingestion). Type mismatches in parameters report "has an invalid format" instead of Spring's message. Milestone checked with curl against a running server. 125 backend tests.
 
@@ -209,6 +212,12 @@ Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__crea
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- Appender runtime dependencies: Logback (provided) and the JDK only. HTTP via `java.net.http.HttpClient` (HTTP/1.1), JSON written by hand in `EntryJson`, so the SDK never conflicts with the host app's libraries. Test-only: JUnit, AssertJ, Awaitility, Jackson (to parse what is sent), all Boot-managed.
+- Appender config: `url` (base URL, posts to `/api/ingest`) and `apiKey` required; missing/invalid config => `addWarn` and not started (never `addError`: Spring Boot fails startup on Logback errors). Defaults: queueSize 10000, batchSize 500 (max 500), maxBatchBytes 1,000,000, flushIntervalMillis 1000, maxRetries 3, retryDelayMillis 1000 (doubling, Retry-After wins, capped at 1 min), timeoutMillis 10000, shutdownTimeoutMillis 5000, includeMdc true.
+- Appender behaviour: `append` calls `prepareForDeferredProcessing()` and `offer`s (never blocks); full buffer => drop + count, summarized in a warning at most once a minute. Retry on IOException/408/429/5xx; drop at once on other 4xx. While stopping, no retries or waiting. Events logged on the sender thread are ignored (no feedback loop). Warnings never contain log content or the key.
+- Appender truncates to the server's default limits (message 32768, stack trace 65536, service 200, logger 500, exceptionClass 500, 20 properties sorted by key, key > 100 chars skipped, value 1024), because one invalid entry makes the server reject the whole batch.
+- `spring-boot.run.skip` is true in the parent pom and false in backend and demo-app, so `-pl <module> -am spring-boot:run` works (the backend has a test dependency on the SDK; without `-am` Maven resolves it from `~/.m2`, possibly stale).
+- Demo app config: `tracewell.url` (`TRACEWELL_URL`), `tracewell.api-key` (`TRACEWELL_API_KEY`), `tracewell.demo.interval` (`TRACEWELL_DEMO_INTERVAL`, default 2s); it imports the repo-root `.env` like the backend. Service name = `spring.application.name` (`demo-shop`).
 - Log query parameters: `from` inclusive, `to` exclusive; `level` takes several levels (comma-separated or repeated, any case); `service` exact; `q` uses `websearch_to_tsquery('simple', ...)` (whole words, `"phrases"`, `-exclusions`, never a syntax error); `prop` is one `key=value` split at the first `=`. Blank parameters count as absent. Invalid values are 400, including `limit` outside 1-200 (not clamped).
 - Log list items include the full `stackTrace` and `properties`, so there is no single-entry endpoint. `fingerprint` is not returned until phase 7.
 - The log cursor is base64url of (epoch second, nano, id), opaque but unsigned: the project scope applies to every query, so it grants no access.
