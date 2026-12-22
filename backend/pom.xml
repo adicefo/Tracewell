@@ -13,6 +13,10 @@
     <name>Tracewell Backend</name>
     <description>API, ingestion and query service</description>
 
+    <properties>
+        <spring-boot.run.skip>false</spring-boot.run.skip>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -84,6 +88,13 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Test only: the end-to-end test sends logs through the real appender, so a change to the
+             ingestion contract that breaks the SDK fails the build. -->
+        <dependency>
+            <groupId>io.github.adicefo</groupId>
+            <artifactId>tracewell-logback-appender</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
