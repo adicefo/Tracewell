@@ -13,7 +13,12 @@
     <name>Tracewell Demo App</name>
     <description>Sample Spring Boot app that sends its logs to Tracewell through the Logback appender</description>
 
+    <properties>
+        <spring-boot.run.skip>false</spring-boot.run.skip>
+    </properties>
+
     <dependencies>
+        <!-- No web server: the demo only produces logs, on a schedule. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter</artifactId>
@@ -21,6 +26,12 @@
         <dependency>
             <groupId>io.github.adicefo</groupId>
             <artifactId>tracewell-logback-appender</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

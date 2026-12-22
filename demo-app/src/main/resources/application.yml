@@ -1,0 +1,27 @@
+spring:
+  application:
+    # Sent as the `service` of every entry (see logback-spring.xml).
+    name: demo-shop
+  main:
+    # There is no web server; this keeps the JVM running so the scheduled order simulation continues.
+    keep-alive: true
+  config:
+    # Same repo-root .env as the backend, so TRACEWELL_API_KEY can be kept there. Two paths because
+    # `./mvnw -pl demo-app ... spring-boot:run` runs from demo-app/, `java -jar` usually from the root.
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
+
+tracewell:
+  # Where the Tracewell backend runs, and the API key of the project the logs go to.
+  # Without a key the demo still runs, but only logs to the console.
+  url: ${TRACEWELL_URL:http://localhost:8080}
+  api-key: ${TRACEWELL_API_KEY:}
+  demo:
+    # How often a simulated order is placed (each order writes a few log lines).
+    interval: ${TRACEWELL_DEMO_INTERVAL:2s}
+
+logging:
+  level:
+    # DEBUG for the demo's own code, so the explorer has every level to filter on.
+    io.github.adicefo.tracewell.demo: DEBUG
