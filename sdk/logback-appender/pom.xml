@@ -14,12 +14,37 @@
     <name>Tracewell Logback Appender</name>
     <description>Logback appender that ships log events to Tracewell (no Spring dependency)</description>
 
+    <!-- Runtime: Logback and the JDK only (java.net.http for HTTP, a small hand-written JSON writer),
+         so adding the appender never drags a library version conflict into the host application. -->
     <dependencies>
         <!-- Provided: the host application brings its own Logback; we must not force a version on it. -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
             <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Tests only: parses what the appender sends with the same JSON library the backend uses,
+             which proves the hand-written JSON is valid. -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>
