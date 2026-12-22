@@ -36,6 +36,10 @@
 
     <properties>
         <java.version>21</java.version>
+        <!-- spring-boot:run and spring-boot:test-run only make sense for the runnable modules (backend,
+             demo-app), which switch them back on. This lets `./mvnw -pl backend -am spring-boot:run`
+             build the SDK in the same reactor instead of resolving a possibly stale copy from ~/.m2. -->
+        <spring-boot.run.skip>true</spring-boot.run.skip>
     </properties>
 
     <dependencyManagement>

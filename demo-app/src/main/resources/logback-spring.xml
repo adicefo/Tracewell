@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Spring Boot's console output, plus every log event sent to Tracewell. -->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+    <!-- The appender reports problems (server unreachable, key refused, events dropped) as Logback
+         status warnings; this prints them on the console instead of keeping them silent. -->
+    <statusListener class="io.github.adicefo.tracewell.demo.WarningStatusListener"/>
+
+    <!-- Read from application.yml, so environment variables (TRACEWELL_URL, TRACEWELL_API_KEY) work too. -->
+    <springProperty name="tracewellUrl" source="tracewell.url"/>
+    <springProperty name="tracewellApiKey" source="tracewell.api-key"/>
+    <springProperty name="tracewellService" source="spring.application.name"/>
+
+    <appender name="TRACEWELL" class="io.github.adicefo.tracewell.logback.TracewellAppender">
+        <url>${tracewellUrl:-}</url>
+        <!-- Empty means disabled: the appender warns once and the app runs without it. -->
+        <apiKey>${tracewellApiKey:-}</apiKey>
+        <service>${tracewellService:-}</service>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="TRACEWELL"/>
+    </root>
+</configuration>
