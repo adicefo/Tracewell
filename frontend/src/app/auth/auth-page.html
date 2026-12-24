@@ -1,9 +1,17 @@
+<div class="backdrop"></div>
 <mat-card class="auth-card" appearance="outlined">
   @if (submitting()) {
     <mat-progress-bar mode="indeterminate" />
   }
+  <div class="brand">
+    <mat-icon>troubleshoot</mat-icon>
+    <span>Tracewell</span>
+  </div>
   <mat-card-header>
-    <mat-card-title>{{ isRegister() ? 'Create an account' : 'Log in' }}</mat-card-title>
+    <mat-card-title>{{ isRegister() ? 'Create an account' : 'Welcome back' }}</mat-card-title>
+    <mat-card-subtitle>
+      {{ isRegister() ? 'Start collecting logs in minutes' : 'Log in to see your logs' }}
+    </mat-card-subtitle>
   </mat-card-header>
 
   <mat-card-content>
@@ -57,9 +65,11 @@
 
   <mat-card-footer>
     @if (isRegister()) {
-      Already have an account? <a routerLink="/login">Log in</a>
+      <span>Already have an account?</span>
+      <a mat-stroked-button routerLink="/login">Log in</a>
     } @else {
-      No account yet? <a routerLink="/register">Create one</a>
+      <span>New to Tracewell?</span>
+      <a mat-stroked-button routerLink="/register">Create an account</a>
     }
   </mat-card-footer>
 </mat-card>

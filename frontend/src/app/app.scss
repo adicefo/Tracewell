@@ -43,3 +43,9 @@ main {
     padding: 12px;
   }
 }
+
+// Logged-out pages (login, register) draw their own full-window layout.
+main.bare {
+  padding: 0;
+  max-width: none;
+}

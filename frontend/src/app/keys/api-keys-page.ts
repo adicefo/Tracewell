@@ -13,7 +13,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { Subscription, filter, switchMap } from 'rxjs';
 import { toApiError } from '../core/api-error';
 import { confirmAction } from '../core/confirm-dialog';
-import { ApiKey, ApiKeyService } from './api-key.service';
+import { ApiKey, ApiKeyService, CreatedApiKey } from './api-key.service';
 import { KeyCreatedDialog } from './key-created-dialog';
 
 @Component({
@@ -86,10 +86,14 @@ export class ApiKeysPage {
       next: (created) => {
         this.creating.set(false);
         this.form.reset();
-        // The list entry is built from the response minus the key, so the key lives only in the dialog.
-        const { key: _key, ...listed } = created;
-        this.items.update((items) => [{ ...listed, lastUsedAt: null, revokedAt: null }, ...items]);
-        this.dialog.open(KeyCreatedDialog, { data: created, disableClose: true, width: '640px' });
+        this.dialog
+          .open<KeyCreatedDialog, CreatedApiKey, boolean>(KeyCreatedDialog, {
+            data: created,
+            disableClose: true,
+            width: '640px',
+          })
+          .afterClosed()
+          .subscribe((confirmed) => (confirmed ? this.keep(created) : this.discard(created)));
       },
       error: (err: unknown) => {
         this.creating.set(false);
@@ -100,6 +104,34 @@ export class ApiKeysPage {
         } else {
           this.snackBar.open(apiError.message, 'Dismiss', { duration: 6000 });
         }
+      },
+    });
+  }
+
+  /** Only a key the user confirmed they copied shows up in the list. The list never holds the full key. */
+  private keep(created: CreatedApiKey): void {
+    const { key: _key, ...listed } = created;
+    this.items.update((items) => [{ ...listed, lastUsedAt: null, revokedAt: null }, ...items]);
+  }
+
+  /**
+   * The backend generates and stores the key when it is created, so "undo" means revoking it right
+   * away: it can never authenticate, and it never appears in the list.
+   */
+  private discard(created: CreatedApiKey): void {
+    this.keys.revoke(this.projectId(), created.id).subscribe({
+      next: () =>
+        this.snackBar.open(`Discarded "${created.name}". The key was revoked.`, undefined, {
+          duration: 4000,
+        }),
+      error: (err: unknown) => {
+        // Couldn't revoke: show the key in the list so the user can revoke it manually.
+        this.keep(created);
+        this.snackBar.open(
+          `Could not discard the key: ${toApiError(err).message} It is listed so you can revoke it.`,
+          'Dismiss',
+          { duration: 8000 },
+        );
       },
     });
   }

@@ -1,18 +1,19 @@
-<mat-toolbar>
-  <a class="brand" routerLink="/">
-    <mat-icon>troubleshoot</mat-icon>
-    <span>Tracewell</span>
-  </a>
-  <span class="spacer"></span>
-  @if (auth.isLoggedIn()) {
+<!-- Login and register are full-screen pages with their own branding, so no toolbar until logged in. -->
+@if (auth.isLoggedIn()) {
+  <mat-toolbar>
+    <a class="brand" routerLink="/">
+      <mat-icon>troubleshoot</mat-icon>
+      <span>Tracewell</span>
+    </a>
+    <span class="spacer"></span>
     <span class="email">{{ auth.email() }}</span>
     <button mat-button (click)="logout()">
       <mat-icon>logout</mat-icon>
       Log out
     </button>
-  }
-</mat-toolbar>
+  </mat-toolbar>
+}
 
-<main>
+<main [class.bare]="!auth.isLoggedIn()">
   <router-outlet />
 </main>
