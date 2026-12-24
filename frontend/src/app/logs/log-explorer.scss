@@ -1,0 +1,145 @@
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.range {
+  width: 200px;
+}
+
+.grow {
+  flex: 1 1 320px;
+}
+
+.actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 56px;
+}
+
+mat-button-toggle-group {
+  align-self: center;
+}
+
+.summary {
+  min-height: 24px;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-small);
+}
+
+.results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+
+  &.with-detail {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 40%);
+  }
+}
+
+.detail {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 32px);
+}
+
+.table-wrap {
+  min-width: 0;
+}
+
+table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.mat-column-timestamp {
+  width: 190px;
+}
+
+.mat-column-level {
+  width: 80px;
+}
+
+.mat-column-service {
+  width: 140px;
+}
+
+.time {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.service,
+.message {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.exception-icon {
+  font-size: 16px;
+  width: 16px;
+  height: 16px;
+  vertical-align: text-bottom;
+  color: var(--mat-sys-error);
+}
+
+.entry-row {
+  cursor: pointer;
+
+  &:hover {
+    background: var(--mat-sys-surface-container-low);
+  }
+
+  &.selected {
+    background: var(--mat-sys-secondary-container);
+  }
+}
+
+.more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+}
+
+.end {
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-small);
+}
+
+.error {
+  margin: 0;
+  color: var(--mat-sys-error);
+}
+
+.hint {
+  color: var(--mat-sys-on-surface-variant);
+}
+
+@media (max-width: 900px) {
+  .results.with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detail {
+    position: fixed;
+    inset: 64px 0 0 auto;
+    width: min(100%, 480px);
+    max-height: none;
+    background: var(--mat-sys-surface);
+    box-shadow: var(--mat-sys-level3);
+    z-index: 10;
+  }
+}

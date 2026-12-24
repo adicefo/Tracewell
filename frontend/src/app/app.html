@@ -1,5 +1,16 @@
-<mat-toolbar color="primary">
-  <span>Tracewell</span>
+<mat-toolbar>
+  <a class="brand" routerLink="/">
+    <mat-icon>troubleshoot</mat-icon>
+    <span>Tracewell</span>
+  </a>
+  <span class="spacer"></span>
+  @if (auth.isLoggedIn()) {
+    <span class="email">{{ auth.email() }}</span>
+    <button mat-button (click)="logout()">
+      <mat-icon>logout</mat-icon>
+      Log out
+    </button>
+  }
 </mat-toolbar>
 
 <main>

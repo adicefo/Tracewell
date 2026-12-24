@@ -70,7 +70,7 @@ cd frontend && npm test                     # frontend tests (Vitest, single run
 cd frontend && npm run build                # frontend production build
 ```
 
-Node: the frontend needs Node 24 (Angular 22 rejects Node < 22.22.3). If the local Node is older, prefix with `npx -y -p node@24`, e.g. `npx -y -p node@24 npm test`.
+Node: the frontend needs Node 24 (the Angular 22 CLI rejects Node < 22.22.3 and 24.x < 24.15). If the local Node is older, prefix with `npx -y -p node@24`, e.g. `npx -y -p node@24 npm test`.
 
 ## Architecture
 
@@ -179,7 +179,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 - [x] Phase 3: Ingestion API (2 days). `POST /api/ingest`, key auth, validation, limits, Bucket4j rate limit per key, bounded queue, batch writer, `last_used_at` update.
 - [x] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
 - [x] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
-- [ ] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
+- [x] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
 - [ ] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
 - [ ] Phase 7: Feature 1, error grouping (2 days). Fingerprint from exception class plus normalized top stack frames (or normalized message when no exception), compute at ingestion, `error_groups` table, group list and drill-down in UI. Tag `v0.2.0`.
 - [ ] Phase 8: Feature 2, live tail (1-2 days). SSE endpoint scoped to a project, UI stream with pause/resume and level filter. Tag `v0.3.0`.
@@ -197,7 +197,9 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 5 done (2026-12-22). Next: Phase 6 (Angular UI).
+Phase 6 done (2026-12-24). Next: Phase 9 (hardening and ship, `v0.1.0`).
+
+Phase 6 delivered (frontend only, no backend changes): `frontend/src/app/` with `core/` (`api-error.ts` problem-details parsing, `auth/auth.service.ts` session in localStorage, `auth.interceptor.ts` Bearer header + logout/redirect on 401, `auth.guards.ts` `authGuard`/`guestGuard`/`safeReturnUrl`, `confirm-dialog.ts`), `auth/auth-page` (login and register, mode from route data), `projects/` (`ProjectService`, `ProjectList`, `ProjectShell` with Logs / API keys tab nav), `keys/` (`ApiKeyService`, `ApiKeysPage`, `KeyCreatedDialog` shows the key once with copy and a curl snippet), `logs/` (`LogService`, `log-filters.ts` pure filter logic, `LogExplorer`, `LogDetail`). All routes lazy-loaded. Shared styles (`.page-header`, `.state`, level badges) in `src/styles.scss`. Smoke-tested via the dev proxy against a running backend (register -> project -> key -> ingest -> query). 68 frontend tests (9 files); `./mvnw verify` passes. Not yet checked visually in a browser by Claude (no browser tool in that session).
 
 Phase 5 delivered: `sdk/logback-appender` package `io.github.adicefo.tracewell.logback`: `TracewellAppender` (public; config setters, bounded `ArrayBlockingQueue`, one daemon sender thread, batching by count/bytes/interval, retries with backoff and `Retry-After`, drop counting via `getDroppedEvents()`, flush on `stop()`), `EntryJson` (event -> entry JSON, truncation to server limits, MDC -> properties), `IngestClient` (JDK `HttpClient`, classifies SENT/RETRY/REJECTED). SDK tests use `FakeTracewell` (JDK `HttpServer`). Backend `ingest.LogbackAppenderIngestTest` sends through the real appender to the real server (random port) and reads back via the query API. `demo-app`: pretend shop (`OrderSimulator` scheduled, `InventoryService`, `PaymentService`, `DiscountService` with a deliberate NPE), MDC `orderId`/`customerId`/`region`, `logback-spring.xml` with `springProperty`, `WarningStatusListener` prints Logback WARN+ statuses. Manually checked: demo -> backend -> curl query. 127 backend, 20 SDK, 4 demo tests.
 
@@ -212,6 +214,12 @@ Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__crea
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- UI session: JWT plus expiry and email (read from the token's `email` claim) in localStorage key `tracewell.session`, so reloads and new tabs stay logged in. An expired token counts as logged out; any 401 from a non-auth `/api` call logs out and redirects to `/login?returnUrl=...&reason=expired`. `returnUrl` is followed only for in-app paths (`safeReturnUrl`). Register logs in right after.
+- Router: `withComponentInputBinding()` (route params, query params and data become inputs) and `paramsInheritanceStrategy: 'always'` (child pages get `projectId`). Routes: `/login`, `/register`, `/projects`, `/projects/:projectId/{logs,keys}`; unknown paths go to `/projects`.
+- Explorer filters live in the URL query string (`range`, `from`, `to`, `level` comma-separated, `service`, `q`, `prop`; defaults are left out). Ranges: `15m`, `1h`, `24h` (default), `7d`, `30d`, `all`, `custom` (`from`/`to` ISO; edited as `datetime-local` in browser time). A relative range is resolved to an absolute `from` once per search, so "load more" pages through the same window; Search with an unchanged URL re-runs the search (refresh). Presets and level toggles apply at once, text fields on Search/Enter. Invalid `prop` (no `=` or blank key) and `to <= from` are caught client-side, with the backend's rules.
+- `LogService` encodes query parameters with `encodeURIComponent` (custom `HttpParameterCodec`): Angular's default leaves `+` unencoded, which the backend would decode as a space.
+- Page size 50 (`PAGE_SIZE`). There is no "list services" endpoint, so the service filter is a free-text exact match.
+- Material: M3 theme from Phase 0, reactive forms (typed, `NonNullableFormBuilder`), not experimental signal forms.
 - Appender runtime dependencies: Logback (provided) and the JDK only. HTTP via `java.net.http.HttpClient` (HTTP/1.1), JSON written by hand in `EntryJson`, so the SDK never conflicts with the host app's libraries. Test-only: JUnit, AssertJ, Awaitility, Jackson (to parse what is sent), all Boot-managed.
 - Appender config: `url` (base URL, posts to `/api/ingest`) and `apiKey` required; missing/invalid config => `addWarn` and not started (never `addError`: Spring Boot fails startup on Logback errors). Defaults: queueSize 10000, batchSize 500 (max 500), maxBatchBytes 1,000,000, flushIntervalMillis 1000, maxRetries 3, retryDelayMillis 1000 (doubling, Retry-After wins, capped at 1 min), timeoutMillis 10000, shutdownTimeoutMillis 5000, includeMdc true.
 - Appender behaviour: `append` calls `prepareForDeferredProcessing()` and `offer`s (never blocks); full buffer => drop + count, summarized in a warning at most once a minute. Retry on IOException/408/429/5xx; drop at once on other 4xx. While stopping, no retries or waiting. Events logged on the sender thread are ignored (no feedback loop). Warnings never contain log content or the key.
@@ -237,4 +245,4 @@ Decisions made so far:
 - Local dev DB credentials `tracewell/tracewell` are defaults in `application.yml`; override with `TRACEWELL_DB_*` env vars outside local dev.
 - Frontend `npm test` runs `ng test --watch=false` so it works the same locally and in CI.
 
-Open questions: final project name. Local Node is 22.13 (too old for Angular 22): upgrade to Node 24.
+Open questions: final project name. Local Node is 24.10, below the CLI's 24.15 minimum: upgrade it, or keep using `npx -y -p node@24 ...`.

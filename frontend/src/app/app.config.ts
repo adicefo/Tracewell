@@ -1,10 +1,19 @@
+import { provideHttpClient, withFetch, withInterceptors } from '@angular/common/http';
 import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
-import { provideRouter } from '@angular/router';
+import { provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
 import { routes } from './app.routes';
+import { authInterceptor } from './core/auth/auth.interceptor';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
-    provideRouter(routes)
-  ]
+    provideHttpClient(withFetch(), withInterceptors([authInterceptor])),
+    provideRouter(
+      routes,
+      // Route params, query params and route data become component inputs (e.g. `projectId`).
+      withComponentInputBinding(),
+      // Child pages (logs, keys) see the parent's `:projectId` too.
+      withRouterConfig({ paramsInheritanceStrategy: 'always' }),
+    ),
+  ],
 };

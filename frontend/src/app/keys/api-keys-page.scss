@@ -1,0 +1,39 @@
+.intro {
+  max-width: 720px;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.create-form {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 24px;
+
+  mat-form-field {
+    flex: 0 1 360px;
+  }
+
+  button {
+    margin-top: 8px;
+  }
+}
+
+.status {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font: var(--mat-sys-label-medium);
+
+  &.active {
+    background: var(--mat-sys-primary-container);
+    color: var(--mat-sys-on-primary-container);
+  }
+
+  &.revoked {
+    background: var(--mat-sys-surface-container-highest);
+    color: var(--mat-sys-on-surface-variant);
+  }
+}
+
+.revoked-row td {
+  color: var(--mat-sys-on-surface-variant);
+}
