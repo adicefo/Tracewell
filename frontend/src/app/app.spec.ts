@@ -15,11 +15,10 @@ describe('App', () => {
 
   afterEach(() => localStorage.clear());
 
-  it('shows the product name in the toolbar', async () => {
+  it('has no toolbar while logged out, so login pages can use the whole window', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
-    const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('mat-toolbar')?.textContent).toContain('Tracewell');
+    expect((fixture.nativeElement as HTMLElement).querySelector('mat-toolbar')).toBeNull();
   });
 
   it('shows the user and a logout button only when logged in', async () => {
@@ -39,6 +38,7 @@ describe('App', () => {
     fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const text = (fixture.nativeElement as HTMLElement).textContent;
+    expect(text).toContain('Tracewell');
     expect(text).toContain('alice@example.com');
     expect(text).toContain('Log out');
   });

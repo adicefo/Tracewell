@@ -1,27 +1,82 @@
+// Fills the whole window: the toolbar is hidden on these pages and the image runs edge to edge.
 :host {
+  position: fixed;
+  inset: 0;
   display: flex;
+  align-items: center;
   justify-content: center;
-  padding-top: 48px;
+  padding: 16px;
+  overflow: auto;
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: #05080f url('/auth-bg.svg') center / cover no-repeat;
 }
 
 .auth-card {
+  position: relative;
   width: 100%;
-  max-width: 400px;
+  max-width: 420px;
   overflow: hidden;
+  padding-bottom: 0;
+  // Frosted panel so the form stays readable over the busy image.
+  background: color-mix(in srgb, var(--mat-sys-surface) 88%, transparent);
+  backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, #fff 25%, transparent);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 55%);
+}
+
+mat-progress-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px 0;
+  color: var(--mat-sys-primary);
+  font: var(--mat-sys-title-large);
+
+  mat-icon {
+    font-size: 32px;
+    width: 32px;
+    height: 32px;
+  }
 }
 
 mat-card-header {
-  margin-bottom: 16px;
+  margin: 16px 0;
 }
 
 form {
   display: flex;
   flex-direction: column;
   gap: 8px;
+
+  button[type='submit'] {
+    height: 48px;
+    font-size: 16px;
+  }
 }
 
 mat-card-footer {
+  position: static;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
   padding: 16px;
+  background: color-mix(in srgb, var(--mat-sys-surface-container) 70%, transparent);
+  border-top: 1px solid var(--mat-sys-outline-variant);
+  color: var(--mat-sys-on-surface-variant);
   font: var(--mat-sys-body-medium);
 }
 
