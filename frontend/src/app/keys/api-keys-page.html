@@ -1,0 +1,80 @@
+<p class="intro">
+  Apps send logs with an API key in the <code>X-API-Key</code> header. Each key writes only to this
+  project. Create one key per app or environment so you can revoke them independently.
+</p>
+
+<form class="create-form" [formGroup]="form" (ngSubmit)="create()" novalidate>
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>New key name</mat-label>
+    <input matInput formControlName="name" maxlength="100" placeholder="e.g. production" />
+    @if (form.controls.name.hasError('server')) {
+      <mat-error>{{ form.controls.name.getError('server') }}</mat-error>
+    } @else if (form.controls.name.hasError('required')) {
+      <mat-error>Name is required</mat-error>
+    }
+  </mat-form-field>
+  <button mat-flat-button type="submit" [disabled]="creating()">
+    <mat-icon>key</mat-icon> Create key
+  </button>
+</form>
+
+@if (loading()) {
+  <mat-progress-bar mode="indeterminate" />
+} @else if (loadError()) {
+  <div class="state" role="alert">
+    <mat-icon>error</mat-icon>
+    <p>{{ loadError() }}</p>
+    <button mat-stroked-button (click)="load()">Try again</button>
+  </div>
+} @else if (items().length === 0) {
+  <div class="state">
+    <mat-icon>key_off</mat-icon>
+    <p>No API keys yet. Create one to connect an app.</p>
+  </div>
+} @else {
+  <table mat-table [dataSource]="items()">
+    <ng-container matColumnDef="name">
+      <th mat-header-cell *matHeaderCellDef>Name</th>
+      <td mat-cell *matCellDef="let key">{{ key.name }}</td>
+    </ng-container>
+    <ng-container matColumnDef="prefix">
+      <th mat-header-cell *matHeaderCellDef>Key</th>
+      <td mat-cell *matCellDef="let key">
+        <code>{{ key.prefix }}…</code>
+      </td>
+    </ng-container>
+    <ng-container matColumnDef="createdAt">
+      <th mat-header-cell *matHeaderCellDef>Created</th>
+      <td mat-cell *matCellDef="let key">{{ key.createdAt | date: 'medium' }}</td>
+    </ng-container>
+    <ng-container matColumnDef="lastUsedAt">
+      <th mat-header-cell *matHeaderCellDef>Last used</th>
+      <td mat-cell *matCellDef="let key">
+        {{ key.lastUsedAt ? (key.lastUsedAt | date: 'medium') : 'Never' }}
+      </td>
+    </ng-container>
+    <ng-container matColumnDef="status">
+      <th mat-header-cell *matHeaderCellDef>Status</th>
+      <td mat-cell *matCellDef="let key">
+        @if (key.revokedAt) {
+          <span class="status revoked" [matTooltip]="'Revoked ' + (key.revokedAt | date: 'medium')">
+            Revoked
+          </span>
+        } @else {
+          <span class="status active">Active</span>
+        }
+      </td>
+    </ng-container>
+    <ng-container matColumnDef="actions">
+      <th mat-header-cell *matHeaderCellDef><span class="cdk-visually-hidden">Actions</span></th>
+      <td mat-cell *matCellDef="let key">
+        @if (!key.revokedAt) {
+          <button mat-button class="danger-text" (click)="revoke(key)">Revoke</button>
+        }
+      </td>
+    </ng-container>
+
+    <tr mat-header-row *matHeaderRowDef="columns"></tr>
+    <tr mat-row *matRowDef="let row; columns: columns" [class.revoked-row]="row.revokedAt"></tr>
+  </table>
+}

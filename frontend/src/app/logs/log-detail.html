@@ -1,0 +1,76 @@
+@let e = entry();
+<header>
+  <span class="level level-{{ e.level }}">{{ e.level }}</span>
+  <h2>Log entry</h2>
+  <button mat-icon-button aria-label="Close details" (click)="closed.emit()">
+    <mat-icon>close</mat-icon>
+  </button>
+</header>
+
+<dl>
+  <dt>Time</dt>
+  <dd>
+    {{ e.timestamp | date: 'yyyy-MM-dd HH:mm:ss.SSS' }}
+    <span class="muted">({{ e.timestamp }})</span>
+  </dd>
+
+  <dt>Received</dt>
+  <dd>{{ e.receivedAt | date: 'yyyy-MM-dd HH:mm:ss.SSS' }}</dd>
+
+  @if (e.service) {
+    <dt>Service</dt>
+    <dd class="with-action">
+      <span>{{ e.service }}</span>
+      <button
+        mat-icon-button
+        class="small"
+        matTooltip="Filter by this service"
+        aria-label="Filter by this service"
+        (click)="filterBy.emit({ field: 'service', value: e.service })"
+      >
+        <mat-icon>filter_alt</mat-icon>
+      </button>
+    </dd>
+  }
+
+  @if (e.logger) {
+    <dt>Logger</dt>
+    <dd class="mono">{{ e.logger }}</dd>
+  }
+</dl>
+
+<h3>Message</h3>
+<pre class="block">{{ e.message }}</pre>
+
+@if (e.exceptionClass || e.stackTrace) {
+  <h3>Exception</h3>
+  @if (e.exceptionClass) {
+    <p class="mono exception">{{ e.exceptionClass }}</p>
+  }
+  @if (e.stackTrace) {
+    <pre class="block stack">{{ e.stackTrace }}</pre>
+  }
+}
+
+@if (hasProperties(e)) {
+  <h3>Properties</h3>
+  <table class="props">
+    @for (prop of e.properties | keyvalue; track prop.key) {
+      <tr>
+        <th class="mono">{{ prop.key }}</th>
+        <td class="mono">{{ prop.value }}</td>
+        <td class="action">
+          <button
+            mat-icon-button
+            class="small"
+            matTooltip="Filter by {{ prop.key }}={{ prop.value }}"
+            [attr.aria-label]="'Filter by ' + prop.key"
+            (click)="filterBy.emit({ field: 'prop', value: prop.key + '=' + prop.value })"
+          >
+            <mat-icon>filter_alt</mat-icon>
+          </button>
+        </td>
+      </tr>
+    }
+  </table>
+}

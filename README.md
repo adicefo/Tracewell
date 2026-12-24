@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 5 done).** Accounts, login, projects, API keys, log ingestion and log queries work over the API, and Java apps can send their logs with the Logback appender (see the demo app). The web UI is next. See [Roadmap](#roadmap).
+> **Status: early development (Phase 6 done).** Accounts, projects, API keys, ingestion and log queries work end to end, both over the API and in the web UI (login, projects and keys screens, log explorer). Java apps can send their logs with the Logback appender (see the demo app). Hardening and the first release (`v0.1.0`) are next. See [Roadmap](#roadmap).
 
 ---
 
@@ -126,6 +126,17 @@ The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.jso
 `-am` builds the modules the backend depends on (the Logback appender, used by one of its tests) in the same run, so nothing has to be installed into `~/.m2` first.
 
 **No Docker Compose?** `./mvnw -pl backend -am spring-boot:test-run` starts the backend against a throwaway PostgreSQL container from Testcontainers (Docker is still needed).
+
+**Node older than 24.15?** Run the frontend commands through a temporary Node 24 instead of upgrading: `npx -y -p node@24 npm start` (same for `npm test` and `npm run build`).
+
+### Using the web UI
+
+1. Open http://localhost:4200 and create an account (you are logged in right away).
+2. Create a project. You land on its **API keys** tab: create a key and copy it. It is shown only once, together with a ready-to-run `curl` command that sends a test log.
+3. Send logs: run that `curl`, or start the demo app with the key (`TRACEWELL_API_KEY=tw_... ./mvnw -pl demo-app -am spring-boot:run`).
+4. Open the **Logs** tab. Pick a time range (presets apply at once), toggle levels, search messages, filter by service or by one property (`key=value`), then click **Search**. Click a row to see the full entry (stack trace, properties). In the detail panel, the filter icons next to the service and each property narrow the search to that value. **Load more** fetches older entries.
+
+The filters are kept in the URL (for example `/projects/<id>/logs?range=1h&level=ERROR&q=timeout`), so reloading, the back button and shared links show the same view. Logins last as long as the token (`TRACEWELL_JWT_TTL`, 1 hour by default); after that the UI asks you to log in again and returns you to the page you were on.
 
 ## Configuration
 
@@ -404,6 +415,8 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys. A fast hash is fine here (unlike for passwords) because a key is 32 random bytes: there is nothing to guess.
 - **Stateless JWT login, signed with HS256.** The backend both issues and checks the tokens, so one shared secret is enough; RSA key pairs only pay off when other services must verify tokens. Tokens are short-lived and there is no refresh token or server-side session. **Trade-off:** a token can't be revoked before it expires, so a short TTL keeps that window small.
 - **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
+- **Explorer filters live in the URL.** The query string is the single source of truth, so a view can be bookmarked or shared. Relative ranges ("last hour") are resolved to absolute times once per search, so **Load more** keeps paging through the same window while new logs arrive.
+- **The UI keeps the login token in `localStorage`.** It survives reloads and new tabs, which a short-lived token without refresh needs to stay usable. **Trade-off:** any script running on the page could read it. The UI therefore never renders log content (or anything else from the API) as HTML, and the token expires after an hour.
 
 ## Privacy and security
 
@@ -426,7 +439,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 3: Ingestion API.** Validation, limits, rate limiting, queue, batch writer
 - [x] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
 - [x] **Phase 5: Logback appender and demo app.** Async batching appender with retries and drop-on-overload, demo shop app
-- [ ] **Phase 6: Angular UI.** Login, projects and keys, log explorer
+- [x] **Phase 6: Angular UI.** Login, projects and keys, log explorer
 - [ ] **Phase 9: Hardening and ship.** Retention job, deployment, screenshots → **`v0.1.0`**
 - [ ] **Phase 7: Error grouping** → `v0.2.0`
 - [ ] **Phase 8: Live tail** → `v0.3.0`

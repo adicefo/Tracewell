@@ -1,0 +1,193 @@
+<form class="filters" [formGroup]="form" (ngSubmit)="apply()" novalidate>
+  <div class="row">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic" class="range">
+      <mat-label>Time range</mat-label>
+      <mat-select formControlName="range" (selectionChange)="onRangeChange($event.value)">
+        @for (range of timeRanges; track range.key) {
+          <mat-option [value]="range.key">{{ range.label }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    @if (isCustomRange()) {
+      <mat-form-field appearance="outline" subscriptSizing="dynamic">
+        <mat-label>From</mat-label>
+        <input matInput type="datetime-local" formControlName="from" />
+      </mat-form-field>
+      <mat-form-field appearance="outline" subscriptSizing="dynamic">
+        <mat-label>To</mat-label>
+        <input matInput type="datetime-local" formControlName="to" />
+        @if (form.controls.to.hasError('invalid')) {
+          <mat-error>{{ form.controls.to.getError('invalid') }}</mat-error>
+        }
+      </mat-form-field>
+    }
+
+    <mat-button-toggle-group
+      multiple
+      formControlName="levels"
+      aria-label="Levels"
+      hideMultipleSelectionIndicator
+      (change)="apply()"
+    >
+      @for (level of levels; track level) {
+        <mat-button-toggle [value]="level" class="level-toggle level-{{ level }}">
+          {{ level }}
+        </mat-button-toggle>
+      }
+    </mat-button-toggle-group>
+  </div>
+
+  <div class="row">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic" class="grow">
+      <mat-label>Search messages</mat-label>
+      <mat-icon matPrefix>search</mat-icon>
+      <input
+        matInput
+        formControlName="q"
+        maxlength="500"
+        placeholder='timeout -retry "connection reset"'
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Service</mat-label>
+      <input matInput formControlName="service" maxlength="200" placeholder="exact name" />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Property</mat-label>
+      <input matInput formControlName="prop" maxlength="1125" placeholder="key=value" />
+      @if (form.controls.prop.hasError('invalid')) {
+        <mat-error>{{ form.controls.prop.getError('invalid') }}</mat-error>
+      }
+    </mat-form-field>
+
+    <div class="actions">
+      <button mat-flat-button type="submit">Search</button>
+      @if (narrowed()) {
+        <button mat-button type="button" (click)="clearFilters()">Clear filters</button>
+      }
+      <button
+        mat-icon-button
+        type="button"
+        matTooltip="Refresh"
+        aria-label="Refresh"
+        (click)="refresh()"
+      >
+        <mat-icon>refresh</mat-icon>
+      </button>
+    </div>
+  </div>
+</form>
+
+<div class="summary">
+  @let window = query();
+  @if (status() === 'loaded' && window) {
+    <span>
+      {{ items().length }} {{ items().length === 1 ? 'entry' : 'entries'
+      }}{{ nextCursor() ? '+' : '' }}
+      · newest first ·
+      @if (window.from || window.to) {
+        {{ window.from ? (window.from | date: 'medium') : 'beginning' }} –
+        {{ window.to ? (window.to | date: 'medium') : 'now' }}
+      } @else {
+        all time
+      }
+    </span>
+  }
+</div>
+
+@if (status() === 'loading') {
+  <mat-progress-bar mode="indeterminate" />
+}
+
+@if (status() === 'error') {
+  <div class="state" role="alert">
+    <mat-icon>error</mat-icon>
+    <p>{{ error() }}</p>
+    <button mat-stroked-button (click)="refresh()">Try again</button>
+  </div>
+} @else if (status() === 'loaded' && items().length === 0) {
+  <div class="state">
+    <mat-icon>manage_search</mat-icon>
+    @if (narrowed()) {
+      <p>No logs match these filters in {{ rangeLabel().toLowerCase() }}.</p>
+      <button mat-stroked-button (click)="clearFilters()">Clear filters</button>
+    } @else {
+      <p>No logs in {{ rangeLabel().toLowerCase() }}.</p>
+      <p class="hint">
+        Haven't sent any yet? Create an <a routerLink="../keys">API key</a> and send logs over HTTP
+        or with the Logback appender.
+      </p>
+    }
+  </div>
+} @else if (items().length > 0) {
+  <div class="results" [class.with-detail]="selected()">
+    <div class="table-wrap">
+      <table mat-table [dataSource]="items()" [trackBy]="trackById">
+        <ng-container matColumnDef="timestamp">
+          <th mat-header-cell *matHeaderCellDef>Time</th>
+          <td mat-cell *matCellDef="let entry" class="time">
+            {{ entry.timestamp | date: 'yyyy-MM-dd HH:mm:ss.SSS' }}
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="level">
+          <th mat-header-cell *matHeaderCellDef>Level</th>
+          <td mat-cell *matCellDef="let entry">
+            <span class="level level-{{ entry.level }}">{{ entry.level }}</span>
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="service">
+          <th mat-header-cell *matHeaderCellDef>Service</th>
+          <td mat-cell *matCellDef="let entry" class="service">{{ entry.service }}</td>
+        </ng-container>
+        <ng-container matColumnDef="message">
+          <th mat-header-cell *matHeaderCellDef>Message</th>
+          <td mat-cell *matCellDef="let entry" class="message">
+            @if (entry.exceptionClass) {
+              <mat-icon class="exception-icon" [matTooltip]="entry.exceptionClass"
+                >bug_report</mat-icon
+              >
+            }
+            {{ entry.message }}
+          </td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
+        <tr
+          mat-row
+          *matRowDef="let row; columns: columns"
+          class="entry-row"
+          [class.selected]="selected()?.id === row.id"
+          tabindex="0"
+          [attr.aria-selected]="selected()?.id === row.id"
+          (click)="select(row)"
+          (keydown.enter)="select(row)"
+        ></tr>
+      </table>
+
+      <div class="more">
+        @if (moreError()) {
+          <p class="error" role="alert">{{ moreError() }}</p>
+        }
+        @if (nextCursor()) {
+          <button mat-stroked-button (click)="loadMore()" [disabled]="loadingMore()">
+            {{ loadingMore() ? 'Loading…' : 'Load more' }}
+          </button>
+        } @else {
+          <span class="end">End of results</span>
+        }
+      </div>
+    </div>
+
+    @if (selected(); as entry) {
+      <app-log-detail
+        class="detail"
+        [entry]="entry"
+        (closed)="selected.set(null)"
+        (filterBy)="applyDetailFilter($event)"
+      />
+    }
+  </div>
+}

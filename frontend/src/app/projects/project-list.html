@@ -1,0 +1,60 @@
+<header class="page-header">
+  <h1>Projects</h1>
+</header>
+
+<form class="create-form" [formGroup]="form" (ngSubmit)="create()" novalidate>
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>New project name</mat-label>
+    <input matInput formControlName="name" maxlength="100" placeholder="e.g. checkout-service" />
+    @if (form.controls.name.hasError('server')) {
+      <mat-error>{{ form.controls.name.getError('server') }}</mat-error>
+    } @else if (form.controls.name.hasError('required')) {
+      <mat-error>Name is required</mat-error>
+    }
+  </mat-form-field>
+  <button mat-flat-button type="submit" [disabled]="creating()">
+    <mat-icon>add</mat-icon> Create project
+  </button>
+</form>
+
+@if (loading()) {
+  <mat-progress-bar mode="indeterminate" />
+} @else if (loadError()) {
+  <div class="state" role="alert">
+    <mat-icon>error</mat-icon>
+    <p>{{ loadError() }}</p>
+    <button mat-stroked-button (click)="load()">Try again</button>
+  </div>
+} @else if (items().length === 0) {
+  <div class="state">
+    <mat-icon>folder_open</mat-icon>
+    <p>No projects yet. Create one above, then add an API key to start sending logs.</p>
+  </div>
+} @else {
+  <div class="grid">
+    @for (project of items(); track project.id) {
+      <mat-card appearance="outlined">
+        <mat-card-header>
+          <mat-card-title>
+            <a [routerLink]="['/projects', project.id]">{{ project.name }}</a>
+          </mat-card-title>
+          <mat-card-subtitle
+            >Created {{ project.createdAt | date: 'mediumDate' }}</mat-card-subtitle
+          >
+        </mat-card-header>
+        <mat-card-actions align="end">
+          <a mat-button [routerLink]="['/projects', project.id, 'keys']">API keys</a>
+          <a mat-button [routerLink]="['/projects', project.id, 'logs']">Logs</a>
+          <button
+            mat-icon-button
+            matTooltip="Delete project"
+            [attr.aria-label]="'Delete project ' + project.name"
+            (click)="delete(project)"
+          >
+            <mat-icon>delete</mat-icon>
+          </button>
+        </mat-card-actions>
+      </mat-card>
+    }
+  </div>
+}
