@@ -59,3 +59,9 @@ tracewell:
       capacity: ${TRACEWELL_INGEST_RATE_LIMIT_CAPACITY:100}
       refill-tokens: ${TRACEWELL_INGEST_RATE_LIMIT_REFILL_TOKENS:20}
       refill-period: ${TRACEWELL_INGEST_RATE_LIMIT_REFILL_PERIOD:1s}
+  retention:
+    # Log entries received more than this many days ago are deleted. 0 keeps everything forever.
+    days: ${TRACEWELL_RETENTION_DAYS:30}
+    # How often the cleanup runs (first run one minute after startup), and rows deleted per statement.
+    interval: ${TRACEWELL_RETENTION_INTERVAL:1h}
+    batch-size: ${TRACEWELL_RETENTION_BATCH_SIZE:10000}
