@@ -53,7 +53,7 @@ README.md
 
 Backend base package: `io.github.adicefo.tracewell`. Maven groupId `io.github.adicefo`, artifactIds `tracewell-parent`, `tracewell-backend`, `tracewell-logback-appender`, `tracewell-demo-app`.
 Backend package layout (by feature, not by layer):
-`auth`, `project`, `apikey`, `ingest`, `query`, `errorgroup`, `livetail`, `common` (config, errors, util).
+`auth`, `project`, `apikey`, `ingest`, `query`, `retention`, `errorgroup`, `livetail`, `common` (config, errors, util).
 
 ## Commands
 
@@ -180,7 +180,7 @@ Estimates are focused working days. The developer works part-time, so keep each 
 - [x] Phase 4: Query API (2 days). Filters, text search, custom property filter, keyset pagination, project isolation tests. MILESTONE: logs can be sent and queried with curl.
 - [x] Phase 5: Logback appender and demo app (1-2 days). Appender batches asynchronously, never blocks or crashes the host app, drops entries when its buffer is full. Demo app generates INFO/WARN/ERROR logs with exceptions.
 - [x] Phase 6: Angular UI (4-5 days). Login, projects and keys screens, log explorer (filters, time range, table, detail panel, load more), error and empty states.
-- [ ] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
+- [x] Phase 9: Hardening and ship (2-3 days). Retention job (delete logs older than configurable days), the required tests, deployment, README with architecture diagram and screenshots, demo GIF. Tag `v0.1.0`.
 - [ ] Phase 7: Feature 1, error grouping (2 days). Fingerprint from exception class plus normalized top stack frames (or normalized message when no exception), compute at ingestion, `error_groups` table, group list and drill-down in UI. Tag `v0.2.0`.
 - [ ] Phase 8: Feature 2, live tail (1-2 days). SSE endpoint scoped to a project, UI stream with pause/resume and level filter. Tag `v0.3.0`.
 
@@ -197,7 +197,11 @@ If time runs short, drop live tail first, then error grouping.
 
 ## Current status
 
-Phase 6 done (2026-12-24). Next: Phase 9 (hardening and ship, `v0.1.0`).
+Phase 9 done (2026-12-25), deployment deferred at the developer's request. Release `v0.1.0`: tag the merge commit on `main` once the phase-9 PR is merged. Next: Phase 7 (error grouping). Its first commit bumps the versions to `0.2.0-SNAPSHOT` (poms, `frontend/package.json`, the README dependency snippet).
+
+Phase 9 delivered: `retention.RetentionJob` (`@Scheduled`, enabled by `common.config.SchedulingConfig`) deletes `log_entries` with `received_at` older than `tracewell.retention.days` in batches (`DELETE ... WHERE id IN (SELECT id ... LIMIT n)`, each statement its own transaction) until a batch comes back short; `RetentionProperties` (`days` default 30, `0` = off; `interval` 1h; `batch-size` 10000; `initial-delay` 1m, only as a placeholder in the `@Scheduled` annotation). Flyway `V3__add_log_entries_received_at_index.sql`: BRIN on `received_at`. `RetentionJobTest` (cutoff, receive time vs event time, multiple batches, disabled, EXPLAIN uses the BRIN index, invalid settings). Checked against a running app: the scheduled run deleted only the expired rows. Required MVP tests audited, all present: isolation (`ProjectApiTest`, `ApiKeyApiTest`, `LogQueryApiTest`), keys (`IngestApiTest`: missing/unknown/wrong-secret/revoked 401, own project only), ingestion (413, 400 variants, `IngestQueueFullApiTest` 429, 202 + rows after flush), query (each filter, combined, keyset pagination). Stream isolation comes with Phase 8. Versions set to `0.1.0`. 133 backend, 20 SDK, 4 demo, 71 frontend tests. Still missing for the README: screenshots and the demo GIF (to be captured by the developer into `docs/`).
+
+Phase 6 done (2026-12-24).
 
 Phase 6 delivered (frontend only, no backend changes): `frontend/src/app/` with `core/` (`api-error.ts` problem-details parsing, `auth/auth.service.ts` session in localStorage, `auth.interceptor.ts` Bearer header + logout/redirect on 401, `auth.guards.ts` `authGuard`/`guestGuard`/`safeReturnUrl`, `confirm-dialog.ts`), `auth/auth-page` (login and register, mode from route data), `projects/` (`ProjectService`, `ProjectList`, `ProjectShell` with Logs / API keys tab nav), `keys/` (`ApiKeyService`, `ApiKeysPage`, `KeyCreatedDialog` shows the key once with copy and a curl snippet), `logs/` (`LogService`, `log-filters.ts` pure filter logic, `LogExplorer`, `LogDetail`). All routes lazy-loaded. Shared styles (`.page-header`, `.state`, level badges) in `src/styles.scss`. Smoke-tested via the dev proxy against a running backend (register -> project -> key -> ingest -> query). 68 frontend tests (9 files); `./mvnw verify` passes. Not yet checked visually in a browser by Claude (no browser tool in that session).
 
@@ -214,6 +218,8 @@ Phase 1 delivered: Flyway `V1__create_users_projects_api_keys.sql` and `V2__crea
 Phase 0 delivered: Maven multi-module skeleton (backend boots and connects to Postgres via Flyway, context-load test on Testcontainers), empty SDK and demo-app modules, Angular 22 app with Material and a toolbar shell, `/api` dev proxy, Docker Compose Postgres, `.env.example`, GitHub Actions CI (backend verify + frontend build/test), full README.
 
 Decisions made so far:
+- Retention deletes by `received_at` (server time), not the client `timestamp`, so wrong client clocks can't keep entries forever or delete fresh ones. Batched deletes instead of partitioning (out of scope). The scheduler uses Spring's default single `scheduling-1` thread.
+- Releases: versions are `x.y.z-SNAPSHOT` during a phase and `x.y.z` in the release PR; the tag `vx.y.z` goes on the merge commit on `main` (PRs are squash-merged, so branch commits never reach `main`).
 - UI session: JWT plus expiry and email (read from the token's `email` claim) in localStorage key `tracewell.session`, so reloads and new tabs stay logged in. An expired token counts as logged out; any 401 from a non-auth `/api` call logs out and redirects to `/login?returnUrl=...&reason=expired`. `returnUrl` is followed only for in-app paths (`safeReturnUrl`). Register logs in right after.
 - Router: `withComponentInputBinding()` (route params, query params and data become inputs) and `paramsInheritanceStrategy: 'always'` (child pages get `projectId`). Routes: `/login`, `/register`, `/projects`, `/projects/:projectId/{logs,keys}`; unknown paths go to `/projects`.
 - Explorer filters live in the URL query string (`range`, `from`, `to`, `level` comma-separated, `service`, `q`, `prop`; defaults are left out). Ranges: `15m`, `1h`, `24h` (default), `7d`, `30d`, `all`, `custom` (`from`/`to` ISO; edited as `datetime-local` in browser time). A relative range is resolved to an absolute `from` once per search, so "load more" pages through the same window; Search with an unchanged URL re-runs the search (refresh). Presets and level toggles apply at once, text fields on Search/Enter. Invalid `prop` (no `=` or blank key) and `to <= from` are caught client-side, with the backend's rules.
