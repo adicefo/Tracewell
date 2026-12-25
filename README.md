@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: early development (Phase 6 done).** Accounts, projects, API keys, ingestion and log queries work end to end, both over the API and in the web UI (login, projects and keys screens, log explorer). Java apps can send their logs with the Logback appender (see the demo app). Hardening and the first release (`v0.1.0`) are next. See [Roadmap](#roadmap).
+> **Status: `v0.1.0`, the first release (MVP).** Accounts, projects, API keys, ingestion over HTTP or the Logback appender, the log explorer and log retention all work. Error grouping (`v0.2.0`) and live tail (`v0.3.0`) are next. See [Roadmap](#roadmap).
 
 ---
 
@@ -59,6 +59,7 @@ flowchart LR
         W[Batch writer]
         R[Query API<br/>GET /api/projects/id/logs]
         AU[Auth, projects, keys<br/>JWT]
+        RT[Retention job<br/>hourly]
     end
 
     DB[(PostgreSQL)]
@@ -73,11 +74,14 @@ flowchart LR
     UI -- Bearer JWT --> AU
     R --> DB
     AU --> DB
+    RT -- batched DELETE --> DB
 ```
 
 **Ingestion.** A client sends a batch with an `X-API-Key` header. The backend looks the key up by its prefix, compares the SHA-256 hash, validates the payload and checks a per-key rate limit. Valid entries go onto a bounded in-memory queue, and the request returns `202 Accepted` without waiting for the database. A background writer flushes the queue to PostgreSQL every *N* entries or *T* milliseconds. If the queue is full, the API returns `429 Too Many Requests` with `Retry-After` rather than blocking.
 
 **Querying.** The web UI calls `GET /api/projects/{id}/logs` with filters. Results come back newest first and use keyset (cursor) pagination, so deep pages stay fast and no rows are duplicated or skipped while new logs arrive.
+
+**Retention.** Once an hour a background job deletes entries received more than `TRACEWELL_RETENTION_DAYS` days ago (30 by default), in small batches so it never competes with ingestion for long.
 
 **Isolation.** Every query on logs, keys and error groups is scoped to a project, and the backend checks that the project belongs to the signed-in user.
 
@@ -133,7 +137,7 @@ The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.jso
 
 1. Open http://localhost:4200 and create an account (you are logged in right away).
 2. Create a project. You land on its **API keys** tab: create a key and copy it. It is shown only once, together with a ready-to-run `curl` command that sends a test log.
-3. Send logs: run that `curl`, or start the demo app with the key (`TRACEWELL_API_KEY=tw_... ./mvnw -pl demo-app -am spring-boot:run`).
+3. Send logs: run that `curl`, or start the demo app with the key: `TRACEWELL_API_KEY=tw_... ./mvnw -pl demo-app -am spring-boot:run` in bash, or `$env:TRACEWELL_API_KEY="tw_..."; .\mvnw.cmd -pl demo-app -am spring-boot:run` in PowerShell. You can also put `TRACEWELL_API_KEY=tw_...` in `.env` once.
 4. Open the **Logs** tab. Pick a time range (presets apply at once), toggle levels, search messages, filter by service or by one property (`key=value`), then click **Search**. Click a row to see the full entry (stack trace, properties). In the detail panel, the filter icons next to the service and each property narrow the search to that value. **Load more** fetches older entries.
 
 The filters are kept in the URL (for example `/projects/<id>/logs?range=1h&level=ERROR&q=timeout`), so reloading, the back button and shared links show the same view. Logins last as long as the token (`TRACEWELL_JWT_TTL`, 1 hour by default); after that the UI asks you to log in again and returns you to the page you were on.
@@ -163,10 +167,13 @@ Settings come from environment variables. Docker Compose, the backend and the de
 | `TRACEWELL_INGEST_FLUSH_INTERVAL` | `1s` | ...or this long after the oldest one arrived |
 | `TRACEWELL_INGEST_RATE_LIMIT_CAPACITY` | `100` | Requests per API key allowed in a burst |
 | `TRACEWELL_INGEST_RATE_LIMIT_REFILL_TOKENS` / `..._REFILL_PERIOD` | `20` / `1s` | Sustained rate per API key: this many requests per period |
+| `TRACEWELL_RETENTION_DAYS` | `30` | Log entries received more than this many days ago are deleted. `0` keeps everything. |
+| `TRACEWELL_RETENTION_INTERVAL` | `1h` | How often the retention job runs (the first run is one minute after startup) |
+| `TRACEWELL_RETENTION_BATCH_SIZE` | `10000` | Rows the retention job deletes per statement |
 | `TRACEWELL_URL` / `TRACEWELL_API_KEY` / `TRACEWELL_DEMO_INTERVAL` | `http://localhost:8080` / *(empty)* / `2s` | Demo app only: where to send logs, the project's API key, how often an order is simulated |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
-More settings (retention) will be added and documented here in later phases.
+Settings for later features (error grouping, live tail) will be added here with them.
 
 ## Using the API
 
@@ -260,7 +267,7 @@ The key decides the project; there is no project field. A batch is accepted or r
 <dependency>
     <groupId>io.github.adicefo</groupId>
     <artifactId>tracewell-logback-appender</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -414,6 +421,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **Log pages include stack traces.** The UI can show an entry's details without a second request. **Trade-off:** a page of very large entries is a large response; a smaller `limit` helps.
 - **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys. A fast hash is fine here (unlike for passwords) because a key is 32 random bytes: there is nothing to guess.
 - **Stateless JWT login, signed with HS256.** The backend both issues and checks the tokens, so one shared secret is enough; RSA key pairs only pay off when other services must verify tokens. Tokens are short-lived and there is no refresh token or server-side session. **Trade-off:** a token can't be revoked before it expires, so a short TTL keeps that window small.
+- **Retention by receive time, in batches.** Entries are deleted by `received_at` (the server's clock), not the client-reported `timestamp`, so a client with a wrong clock can neither keep entries forever nor lose fresh ones at once. Deletes run in batches of 10,000 rows, each its own transaction, found through a BRIN index on `received_at` (tiny, because rows arrive in time order). **Trade-off:** an entry with an old event time stays visible until it is `TRACEWELL_RETENTION_DAYS` days past its *arrival*. Table partitioning by day would make deletes instant, but it is not needed at this scale.
 - **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
 - **Explorer filters live in the URL.** The query string is the single source of truth, so a view can be bookmarked or shared. Relative ranges ("last hour") are resolved to absolute times once per search, so **Load more** keeps paging through the same window while new logs arrive.
 - **The UI keeps the login token in `localStorage`.** It survives reloads and new tabs, which a short-lived token without refresh needs to stay usable. **Trade-off:** any script running on the page could read it. The UI therefore never renders log content (or anything else from the API) as HTML, and the token expires after an hour.
@@ -430,6 +438,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
 - CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
 - Log content is treated as untrusted and is never rendered as HTML in the UI.
+- Logs are deleted after `TRACEWELL_RETENTION_DAYS` days (30 by default). Keep this as short as you can: personal data in logs should not be kept longer than needed.
 
 ## Roadmap
 
@@ -440,7 +449,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 4: Query API.** Filters, text search, property filter, keyset pagination
 - [x] **Phase 5: Logback appender and demo app.** Async batching appender with retries and drop-on-overload, demo shop app
 - [x] **Phase 6: Angular UI.** Login, projects and keys, log explorer
-- [ ] **Phase 9: Hardening and ship.** Retention job, deployment, screenshots → **`v0.1.0`**
+- [x] **Phase 9: Hardening and ship.** Retention job, required test coverage, docs → **`v0.1.0`** (a deployment guide follows later)
 - [ ] **Phase 7: Error grouping** → `v0.2.0`
 - [ ] **Phase 8: Live tail** → `v0.3.0`
 
