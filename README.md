@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: `v0.1.0` is the current release (MVP).** Accounts, projects, API keys, ingestion over HTTP or the Logback appender, the log explorer and log retention all work. Error grouping is built and ships as `v0.2.0`; live tail (`v0.3.0`) is next. See [Roadmap](#roadmap).
+> **Status: `v0.2.0`.** Accounts, projects, API keys, ingestion over HTTP or the Logback appender, the log explorer, log retention and error grouping all work. Live tail (`v0.3.0`) is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -273,7 +273,7 @@ The key decides the project; there is no project field. A batch is accepted or r
 <dependency>
     <groupId>io.github.adicefo</groupId>
     <artifactId>tracewell-logback-appender</artifactId>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
