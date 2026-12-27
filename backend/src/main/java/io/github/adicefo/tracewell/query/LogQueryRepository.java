@@ -73,6 +73,11 @@ class LogQueryRepository {
             sql.append("AND properties @> ?::jsonb\n");
             args.add(filter.propertiesJson());
         }
+        if (filter.fingerprint() != null) {
+            // Implies fingerprint IS NOT NULL, so the partial ix_log_entries_project_fingerprint_time applies.
+            sql.append("AND fingerprint = ?\n");
+            args.add(filter.fingerprint());
+        }
         if (cursor != null) {
             // Row comparison: strictly older, with the id breaking ties between equal timestamps.
             sql.append("AND (\"timestamp\", id) < (?, ?)\n");
