@@ -1,0 +1,114 @@
+<header class="group-header">
+  <a
+    mat-icon-button
+    [routerLink]="['/projects', projectId(), 'errors']"
+    aria-label="Back to errors"
+    matTooltip="Back to errors"
+  >
+    <mat-icon>arrow_back</mat-icon>
+  </a>
+  @if (group(); as g) {
+    <div class="heading">
+      <h2>{{ g.title }}</h2>
+      <p class="stats">
+        {{ g.occurrenceCount | number }} {{ g.occurrenceCount === 1 ? 'occurrence' : 'occurrences' }}
+        · first seen {{ g.firstSeen | date: 'yyyy-MM-dd HH:mm:ss' }} · last seen
+        {{ g.lastSeen | date: 'yyyy-MM-dd HH:mm:ss' }}
+      </p>
+    </div>
+  } @else {
+    <div class="heading"><h2>Error group</h2></div>
+  }
+  <button
+    mat-icon-button
+    type="button"
+    matTooltip="Refresh"
+    aria-label="Refresh"
+    (click)="refresh()"
+  >
+    <mat-icon>refresh</mat-icon>
+  </button>
+</header>
+
+@if (status() === 'loading') {
+  <mat-progress-bar mode="indeterminate" />
+}
+
+@if (status() === 'error') {
+  <div class="state" role="alert">
+    <mat-icon>{{ notFound() ? 'search_off' : 'error' }}</mat-icon>
+    <p>{{ error() }}</p>
+    @if (notFound()) {
+      <p class="hint">It may have been removed after all of its entries expired.</p>
+      <a mat-stroked-button [routerLink]="['/projects', projectId(), 'errors']">Back to errors</a>
+    } @else {
+      <button mat-stroked-button (click)="refresh()">Try again</button>
+    }
+  </div>
+} @else if (status() === 'loaded' && items().length === 0) {
+  <div class="state">
+    <mat-icon>history</mat-icon>
+    <p>The entries of this group have been deleted by retention.</p>
+  </div>
+} @else if (items().length > 0) {
+  <div class="results" [class.with-detail]="selected()">
+    <div class="table-wrap">
+      <table mat-table [dataSource]="items()" [trackBy]="trackById">
+        <ng-container matColumnDef="timestamp">
+          <th mat-header-cell *matHeaderCellDef>Time</th>
+          <td mat-cell *matCellDef="let entry" class="time">
+            {{ entry.timestamp | date: 'yyyy-MM-dd HH:mm:ss.SSS' }}
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="level">
+          <th mat-header-cell *matHeaderCellDef>Level</th>
+          <td mat-cell *matCellDef="let entry">
+            <span class="level level-{{ entry.level }}">{{ entry.level }}</span>
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="service">
+          <th mat-header-cell *matHeaderCellDef>Service</th>
+          <td mat-cell *matCellDef="let entry" class="service">{{ entry.service }}</td>
+        </ng-container>
+        <ng-container matColumnDef="message">
+          <th mat-header-cell *matHeaderCellDef>Message</th>
+          <td mat-cell *matCellDef="let entry" class="message">{{ entry.message }}</td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
+        <tr
+          mat-row
+          *matRowDef="let row; columns: columns"
+          class="entry-row"
+          [class.selected]="selected()?.id === row.id"
+          tabindex="0"
+          [attr.aria-selected]="selected()?.id === row.id"
+          (click)="select(row)"
+          (keydown.enter)="select(row)"
+        ></tr>
+      </table>
+
+      <div class="more">
+        @if (moreError()) {
+          <p class="error" role="alert">{{ moreError() }}</p>
+        }
+        @if (nextCursor()) {
+          <button mat-stroked-button (click)="loadMore()" [disabled]="loadingMore()">
+            {{ loadingMore() ? 'Loading…' : 'Load more' }}
+          </button>
+        } @else {
+          <span class="end">End of results</span>
+        }
+      </div>
+    </div>
+
+    @if (selected(); as entry) {
+      <app-log-detail
+        class="detail"
+        [entry]="entry"
+        (closed)="selected.set(null)"
+        (filterBy)="openInExplorer($event)"
+      />
+    }
+  </div>
+}

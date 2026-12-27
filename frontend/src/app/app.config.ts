@@ -12,7 +12,7 @@ export const appConfig: ApplicationConfig = {
       routes,
       // Route params, query params and route data become component inputs (e.g. `projectId`).
       withComponentInputBinding(),
-      // Child pages (logs, keys) see the parent's `:projectId` too.
+      // Child pages (logs, errors, keys) see the parent's `:projectId` too.
       withRouterConfig({ paramsInheritanceStrategy: 'always' }),
     ),
   ],
