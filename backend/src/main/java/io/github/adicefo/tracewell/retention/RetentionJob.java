@@ -12,7 +12,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Deletes log entries older than {@code tracewell.retention.days}, measured by {@code received_at}
- * (server time) rather than the client-reported {@code timestamp}.
+ * (server time) rather than the client-reported {@code timestamp}, and then the error groups that have
+ * no entries left.
  */
 @Component
 public class RetentionJob {
@@ -24,6 +25,16 @@ public class RetentionJob {
     private static final String DELETE_BATCH_SQL = """
             DELETE FROM log_entries
             WHERE id IN (SELECT id FROM log_entries WHERE received_at < ? LIMIT ?)
+            """;
+
+    // A group with no entries left would only lead to an empty drill-down. The NOT EXISTS probe uses
+    // ix_log_entries_project_fingerprint_time. The last_seen condition keeps a group that the batch writer
+    // updates at the same moment: PostgreSQL re-checks it against the updated row before deleting.
+    private static final String DELETE_EMPTY_GROUPS_SQL = """
+            DELETE FROM error_groups g
+            WHERE g.last_seen < ?
+              AND NOT EXISTS (SELECT 1 FROM log_entries e
+                              WHERE e.project_id = g.project_id AND e.fingerprint = g.fingerprint)
             """;
 
     private final JdbcTemplate jdbc;
@@ -49,7 +60,7 @@ public class RetentionJob {
         }
     }
 
-    /** @return how many entries were deleted; 0 when retention is disabled */
+    /** @return how many entries were deleted (groups are not counted); 0 when retention is disabled */
     public long deleteExpired(Instant now) {
         if (!properties.enabled()) {
             return 0;
@@ -61,8 +72,12 @@ public class RetentionJob {
             deleted = jdbc.update(DELETE_BATCH_SQL, Timestamp.from(cutoff), properties.batchSize());
             total += deleted;
         } while (deleted == properties.batchSize() && !Thread.currentThread().isInterrupted());
-        if (total > 0) {
-            log.info("Retention deleted {} log entries received before {}", total, cutoff);
+        // Few rows (one per distinct error), so one statement is enough. Also runs when no entries were
+        // deleted this time, to finish what an interrupted or failed earlier run left.
+        int groups = jdbc.update(DELETE_EMPTY_GROUPS_SQL, Timestamp.from(cutoff));
+        if (total > 0 || groups > 0) {
+            log.info("Retention deleted {} log entries received before {} and {} empty error groups",
+                    total, cutoff, groups);
         }
         return total;
     }

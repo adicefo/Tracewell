@@ -87,6 +87,48 @@ class RetentionJobTest {
     }
 
     @Test
+    void deletesErrorGroupsWithoutEntriesAndKeepsTheOthers() {
+        String expired = "a".repeat(64);
+        String partlyExpired = "b".repeat(64);
+        String neverWritten = "c".repeat(64);
+        insertGroup(projectA, expired, NOW.minus(Duration.ofDays(40)));
+        insertGroup(projectA, partlyExpired, NOW.minus(Duration.ofDays(40)));
+        // No entries (yet), but seen recently: the writer may be updating it right now, so it stays.
+        insertGroup(projectB, neverWritten, NOW.minus(Duration.ofHours(1)));
+        insertError(projectA, expired, NOW.minus(Duration.ofDays(40)));
+        insertError(projectA, partlyExpired, NOW.minus(Duration.ofDays(40)));
+        insertError(projectA, partlyExpired, NOW.minus(Duration.ofDays(1)));
+
+        job(30, 10_000).deleteExpired(NOW);
+
+        assertThat(jdbc.queryForList("SELECT fingerprint FROM error_groups", String.class))
+                .containsExactlyInAnyOrder(partlyExpired, neverWritten);
+    }
+
+    @Test
+    void zeroDaysKeepsErrorGroupsToo() {
+        insertGroup(projectA, "a".repeat(64), NOW.minus(Duration.ofDays(5000)));
+
+        job(0, 10_000).deleteExpired(NOW);
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM error_groups", Long.class)).isEqualTo(1);
+    }
+
+    @Test
+    void emptyGroupCheckUsesTheFingerprintIndex() {
+        jdbc.execute("SET LOCAL enable_seqscan = off");
+
+        List<String> plan = jdbc.queryForList("""
+                EXPLAIN DELETE FROM error_groups g
+                WHERE g.last_seen < now()
+                  AND NOT EXISTS (SELECT 1 FROM log_entries e
+                                  WHERE e.project_id = g.project_id AND e.fingerprint = g.fingerprint)
+                """, String.class);
+
+        assertThat(String.join("\n", plan)).contains("ix_log_entries_project_fingerprint_time");
+    }
+
+    @Test
     void deleteFindsOldRowsThroughTheReceivedAtIndex() {
         jdbc.execute("SET LOCAL enable_seqscan = off");
 
@@ -117,6 +159,20 @@ class RetentionJobTest {
                 INSERT INTO log_entries (project_id, "timestamp", received_at, level, message)
                 VALUES (?, ?, ?, 'INFO', ?)
                 """, projectId, timestamp.atOffset(ZoneOffset.UTC), receivedAt.atOffset(ZoneOffset.UTC), message);
+    }
+
+    private void insertError(UUID projectId, String fingerprint, Instant receivedAt) {
+        jdbc.update("""
+                INSERT INTO log_entries (project_id, "timestamp", received_at, level, message, fingerprint)
+                VALUES (?, ?, ?, 'ERROR', 'boom', ?)
+                """, projectId, receivedAt.atOffset(ZoneOffset.UTC), receivedAt.atOffset(ZoneOffset.UTC), fingerprint);
+    }
+
+    private void insertGroup(UUID projectId, String fingerprint, Instant lastSeen) {
+        jdbc.update("""
+                INSERT INTO error_groups (project_id, fingerprint, title, first_seen, last_seen, occurrence_count)
+                VALUES (?, ?, 'boom', ?, ?, 1)
+                """, projectId, fingerprint, lastSeen.atOffset(ZoneOffset.UTC), lastSeen.atOffset(ZoneOffset.UTC));
     }
 
     private List<String> messages() {
