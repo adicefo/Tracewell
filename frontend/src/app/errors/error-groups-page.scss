@@ -1,0 +1,80 @@
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+}
+
+.summary {
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-small);
+}
+
+table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.mat-column-occurrenceCount {
+  width: 120px;
+}
+
+.mat-column-lastSeen,
+.mat-column-firstSeen {
+  width: 170px;
+}
+
+.title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+}
+
+.number {
+  text-align: right;
+  padding-right: 24px;
+}
+
+.time {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.group-row {
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--mat-sys-surface-container-low);
+  }
+}
+
+.more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+}
+
+.end {
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-small);
+}
+
+.error {
+  margin: 0;
+  color: var(--mat-sys-error);
+}
+
+.hint {
+  color: var(--mat-sys-on-surface-variant);
+}
+
+@media (max-width: 700px) {
+  .mat-column-firstSeen {
+    display: none;
+  }
+}

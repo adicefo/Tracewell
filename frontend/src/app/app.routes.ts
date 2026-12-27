@@ -36,6 +36,16 @@ export const routes: Routes = [
         loadComponent: () => import('./logs/log-explorer').then((m) => m.LogExplorer),
       },
       {
+        path: 'errors',
+        title: 'Errors · Tracewell',
+        loadComponent: () => import('./errors/error-groups-page').then((m) => m.ErrorGroupsPage),
+      },
+      {
+        path: 'errors/:groupId',
+        title: 'Error group · Tracewell',
+        loadComponent: () => import('./errors/error-group-detail').then((m) => m.ErrorGroupDetail),
+      },
+      {
         path: 'keys',
         title: 'API keys · Tracewell',
         loadComponent: () => import('./keys/api-keys-page').then((m) => m.ApiKeysPage),

@@ -9,7 +9,7 @@ import java.time.Instant;
  * @param properties JSON object straight from the {@code jsonb} column, so there is no need to parse
  *                   and re-serialize it
  */
-record LogEntry(
+public record LogEntry(
         long id,
         Instant timestamp,
         Instant receivedAt,

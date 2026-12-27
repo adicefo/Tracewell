@@ -1,5 +1,7 @@
 package io.github.adicefo.tracewell.ingest;
 
+import io.github.adicefo.tracewell.errorgroup.ErrorGroupRepository;
+import io.github.adicefo.tracewell.errorgroup.ErrorGroupRepository.Occurrence;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -23,7 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * One background thread that moves entries from {@link LogEntryQueue} into {@code log_entries}:
  * a multi-row batch insert as soon as {@code flush-size} entries are waiting, or {@code flush-interval}
- * after the oldest one arrived, whichever comes first.
+ * after the oldest one arrived, whichever comes first. Entries with a fingerprint are counted into their
+ * error groups in the same transaction.
  */
 @Component
 class LogBatchWriter implements SmartLifecycle {
@@ -32,8 +35,8 @@ class LogBatchWriter implements SmartLifecycle {
 
     private static final String INSERT_SQL = """
             INSERT INTO log_entries (project_id, "timestamp", received_at, level, service, logger, message,
-                                     exception_class, stack_trace, properties)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                                     exception_class, stack_trace, properties, fingerprint)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
             """;
 
     // Upper bound for one blocking wait, so a stop request is noticed quickly even with a long flush interval.
@@ -43,6 +46,7 @@ class LogBatchWriter implements SmartLifecycle {
     private final LogEntryQueue queue;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
+    private final ErrorGroupRepository errorGroups;
     private final int flushSize;
     private final long flushIntervalNanos;
 
@@ -50,10 +54,11 @@ class LogBatchWriter implements SmartLifecycle {
     private volatile Thread thread;
 
     LogBatchWriter(LogEntryQueue queue, JdbcTemplate jdbc, TransactionTemplate transaction,
-                   IngestProperties properties) {
+                   ErrorGroupRepository errorGroups, IngestProperties properties) {
         this.queue = queue;
         this.jdbc = jdbc;
         this.transaction = transaction;
+        this.errorGroups = errorGroups;
         this.flushSize = properties.flushSize();
         this.flushIntervalNanos = properties.flushInterval().toNanos();
     }
@@ -144,18 +149,22 @@ class LogBatchWriter implements SmartLifecycle {
             return;
         }
         try {
-            // One transaction, so a failed batch leaves no partial rows behind for the fallback to duplicate.
-            transaction.executeWithoutResult(status -> jdbc.batchUpdate(INSERT_SQL, new BatchPreparedStatementSetter() {
-                @Override
-                public void setValues(PreparedStatement ps, int i) throws SQLException {
-                    bind(ps, batch.get(i));
-                }
+            // One transaction, so a failed batch leaves no partial rows (or group counts) behind for the
+            // fallback to duplicate.
+            transaction.executeWithoutResult(status -> {
+                jdbc.batchUpdate(INSERT_SQL, new BatchPreparedStatementSetter() {
+                    @Override
+                    public void setValues(PreparedStatement ps, int i) throws SQLException {
+                        bind(ps, batch.get(i));
+                    }
 
-                @Override
-                public int getBatchSize() {
-                    return batch.size();
-                }
-            }));
+                    @Override
+                    public int getBatchSize() {
+                        return batch.size();
+                    }
+                });
+                errorGroups.record(occurrences(batch));
+            });
         } catch (DataAccessException ex) {
             if (isDatabaseUnavailable(ex)) {
                 log.error("Dropped {} log entries: database unavailable ({})", batch.size(), describe(ex));
@@ -178,7 +187,11 @@ class LogBatchWriter implements SmartLifecycle {
         int dropped = 0;
         for (PendingLogEntry entry : batch) {
             try {
-                jdbc.update(INSERT_SQL, ps -> bind(ps, entry));
+                // Entry and its group count together: a group never counts an entry that was dropped.
+                transaction.executeWithoutResult(status -> {
+                    jdbc.update(INSERT_SQL, ps -> bind(ps, entry));
+                    errorGroups.record(occurrences(List.of(entry)));
+                });
             } catch (DataAccessException ex) {
                 dropped++;
             }
@@ -187,6 +200,13 @@ class LogBatchWriter implements SmartLifecycle {
             log.warn("Dropped {} of {} log entries that the database rejected ({})",
                     dropped, batch.size(), describe(batchError));
         }
+    }
+
+    private static List<Occurrence> occurrences(List<PendingLogEntry> entries) {
+        return entries.stream()
+                .filter(entry -> entry.fingerprint() != null)
+                .map(entry -> new Occurrence(entry.projectId(), entry.fingerprint(), entry.timestamp()))
+                .toList();
     }
 
     private static boolean isDatabaseUnavailable(DataAccessException ex) {
@@ -211,6 +231,7 @@ class LogBatchWriter implements SmartLifecycle {
         setNullableString(ps, 8, entry.exceptionClass());
         setNullableString(ps, 9, entry.stackTrace());
         ps.setString(10, entry.propertiesJson());
+        setNullableString(ps, 11, entry.fingerprint() != null ? entry.fingerprint().hash() : null);
     }
 
     private static void setNullableString(PreparedStatement ps, int index, String value) throws SQLException {

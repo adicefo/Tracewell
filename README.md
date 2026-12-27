@@ -7,7 +7,7 @@ Lightweight, self-hosted log collection and monitoring for your apps, inspired b
 
 Create a project, get an API key, point your app at Tracewell (over plain HTTP or with the Logback appender), then search and filter your logs in a web UI.
 
-> **Status: `v0.1.0`, the first release (MVP).** Accounts, projects, API keys, ingestion over HTTP or the Logback appender, the log explorer and log retention all work. Error grouping (`v0.2.0`) and live tail (`v0.3.0`) are next. See [Roadmap](#roadmap).
+> **Status: `v0.1.0` is the current release (MVP).** Accounts, projects, API keys, ingestion over HTTP or the Logback appender, the log explorer and log retention all work. Error grouping is built and ships as `v0.2.0`; live tail (`v0.3.0`) is next. See [Roadmap](#roadmap).
 
 ---
 
@@ -21,6 +21,7 @@ Create a project, get an API key, point your app at Tracewell (over plain HTTP o
 - [Using the API](#using-the-api)
 - [Sending logs](#sending-logs)
 - [Querying logs](#querying-logs)
+- [Error groups](#error-groups)
 - [Project structure](#project-structure)
 - [Development](#development)
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
@@ -41,7 +42,7 @@ MVP (`v0.1.0`):
 
 After the MVP:
 
-- **Error grouping** (`v0.2.0`). Similar exceptions are grouped by a fingerprint, with a group list and drill-down.
+- **Error grouping** (`v0.2.0`). ERROR and FATAL entries are grouped by a fingerprint of the exception and where it was thrown (or of the message when there is no exception). The **Errors** tab lists the groups with their counts and when they were first and last seen, and opens each group's occurrences.
 - **Live tail** (`v0.3.0`). Watch logs arrive in real time (Server-Sent Events), with pause/resume and a level filter.
 
 ## Architecture
@@ -57,7 +58,7 @@ flowchart LR
         I[POST /api/ingest<br/>API key auth, validation, rate limit]
         Q[(Bounded in-memory queue)]
         W[Batch writer]
-        R[Query API<br/>GET /api/projects/id/logs]
+        R[Query API<br/>logs and error groups]
         AU[Auth, projects, keys<br/>JWT]
         RT[Retention job<br/>hourly]
     end
@@ -69,7 +70,7 @@ flowchart LR
     B -- X-API-Key --> I
     I -- 202 Accepted --> Q
     Q --> W
-    W -- batched INSERT --> DB
+    W -- batched INSERT<br/>+ error group upsert --> DB
     UI -- Bearer JWT --> R
     UI -- Bearer JWT --> AU
     R --> DB
@@ -79,9 +80,11 @@ flowchart LR
 
 **Ingestion.** A client sends a batch with an `X-API-Key` header. The backend looks the key up by its prefix, compares the SHA-256 hash, validates the payload and checks a per-key rate limit. Valid entries go onto a bounded in-memory queue, and the request returns `202 Accepted` without waiting for the database. A background writer flushes the queue to PostgreSQL every *N* entries or *T* milliseconds. If the queue is full, the API returns `429 Too Many Requests` with `Retry-After` rather than blocking.
 
+**Error grouping.** While validating a batch, the backend computes a fingerprint for every ERROR and FATAL entry (see [Error groups](#error-groups)). The batch writer stores it with the entry and, in the same transaction, creates or updates one `error_groups` row per fingerprint and project: occurrence count, first seen, last seen. Counts therefore never include entries that were not written.
+
 **Querying.** The web UI calls `GET /api/projects/{id}/logs` with filters. Results come back newest first and use keyset (cursor) pagination, so deep pages stay fast and no rows are duplicated or skipped while new logs arrive.
 
-**Retention.** Once an hour a background job deletes entries received more than `TRACEWELL_RETENTION_DAYS` days ago (30 by default), in small batches so it never competes with ingestion for long.
+**Retention.** Once an hour a background job deletes entries received more than `TRACEWELL_RETENTION_DAYS` days ago (30 by default), in small batches so it never competes with ingestion for long. Then it removes the error groups that have no entries left.
 
 **Isolation.** Every query on logs, keys and error groups is scoped to a project, and the backend checks that the project belongs to the signed-in user.
 
@@ -139,6 +142,7 @@ The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.jso
 2. Create a project. You land on its **API keys** tab: create a key and copy it. It is shown only once, together with a ready-to-run `curl` command that sends a test log.
 3. Send logs: run that `curl`, or start the demo app with the key: `TRACEWELL_API_KEY=tw_... ./mvnw -pl demo-app -am spring-boot:run` in bash, or `$env:TRACEWELL_API_KEY="tw_..."; .\mvnw.cmd -pl demo-app -am spring-boot:run` in PowerShell. You can also put `TRACEWELL_API_KEY=tw_...` in `.env` once.
 4. Open the **Logs** tab. Pick a time range (presets apply at once), toggle levels, search messages, filter by service or by one property (`key=value`), then click **Search**. Click a row to see the full entry (stack trace, properties). In the detail panel, the filter icons next to the service and each property narrow the search to that value. **Load more** fetches older entries.
+5. Open the **Errors** tab to see the ERROR and FATAL entries grouped, most recently seen first. Click a group to see its occurrences, newest first, and click one for its stack trace. In this view, the filter icons in the detail panel open the log explorer with that filter over all time, for example everything logged for the same `orderId`.
 
 The filters are kept in the URL (for example `/projects/<id>/logs?range=1h&level=ERROR&q=timeout`), so reloading, the back button and shared links show the same view. Logins last as long as the token (`TRACEWELL_JWT_TTL`, 1 hour by default); after that the UI asks you to log in again and returns you to the page you were on.
 
@@ -173,7 +177,7 @@ Settings come from environment variables. Docker Compose, the backend and the de
 | `TRACEWELL_URL` / `TRACEWELL_API_KEY` / `TRACEWELL_DEMO_INTERVAL` | `http://localhost:8080` / *(empty)* / `2s` | Demo app only: where to send logs, the project's API key, how often an order is simulated |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
-Settings for later features (error grouping, live tail) will be added here with them.
+Error grouping needs no settings. Settings for live tail will be added here with it.
 
 ## Using the API
 
@@ -212,6 +216,8 @@ The key-creation response is the **only** time the full key (`tw_...`) is return
 | `DELETE /api/projects/{id}/keys/{keyId}` | JWT | Revoke a key (`204`; revoking twice is fine) |
 | `POST /api/ingest` | `X-API-Key` | Send a batch of log entries (`202`; see [Sending logs](#sending-logs)) |
 | `GET /api/projects/{id}/logs` | JWT | Search and filter the project's logs (see [Querying logs](#querying-logs)) |
+| `GET /api/projects/{id}/error-groups` | JWT | The project's error groups, most recently seen first (see [Error groups](#error-groups)) |
+| `GET /api/projects/{id}/error-groups/{groupId}/logs` | JWT | One group and its entries, newest first |
 
 A project that belongs to someone else answers `404`, exactly like one that doesn't exist.
 
@@ -267,7 +273,7 @@ The key decides the project; there is no project field. A batch is accepted or r
 <dependency>
     <groupId>io.github.adicefo</groupId>
     <artifactId>tracewell-logback-appender</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0-SNAPSHOT</version>
 </dependency>
 ```
 
@@ -381,6 +387,45 @@ All parameters are optional, and an entry must match every filter you set:
 
 To load more, repeat the request with `cursor` until `nextCursor` is `null`. An invalid parameter returns `400` with an `errors` object naming it.
 
+## Error groups
+
+Every ERROR and FATAL entry gets a fingerprint when it is ingested. Entries with the same fingerprint in a project form one error group. Other levels are not grouped.
+
+| The entry has | Fingerprint from | Group title, for example |
+|---|---|---|
+| an `exceptionClass` and a Java-style `stackTrace` | the exception class and the top 5 `at ...` frames of the outermost exception (before any `Caused by:`), without file names or line numbers | `NullPointerException in DiscountService.apply` |
+| an `exceptionClass`, but no frames | the exception class and the normalized message | `OrderException: Order <num> failed` |
+| no exception | the normalized message | `Could not save order ord-<num>` |
+
+*Normalized* means that numbers, UUIDs and long hex ids in the message are replaced by placeholders (`<num>`, `<uuid>`, `<hex>`) and runs of whitespace are folded. So `Order 1234 failed` and `Order 98 failed` are one group. In frames, generated names that change between builds or runs (lambda classes, `$1`, `GeneratedMethodAccessor12`, `$$SpringCGLIB$$0`, module prefixes like `java.base/`) are normalized too. The Logback appender sends stack traces in this format; other clients can send the same `printStackTrace` text.
+
+```bash
+# Groups, most recently seen first (keyset pagination with limit and cursor, like the logs)
+curl http://localhost:8080/api/projects/<projectId>/error-groups -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "01a2b92b-f19a-767d-844c-2a95ac37eee3",
+      "title": "NullPointerException in DiscountService.apply",
+      "firstSeen": "2026-12-27T20:23:12.673Z",
+      "lastSeen": "2026-12-27T20:23:36.294Z",
+      "occurrenceCount": 13
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+```bash
+# One group's entries, newest first: {"group": {...}, "items": [<log entries>], "nextCursor": ...}
+curl http://localhost:8080/api/projects/<projectId>/error-groups/<groupId>/logs -H "Authorization: Bearer $TOKEN"
+```
+
+The entries have the same fields as in `GET /logs`. Both endpoints take `limit` (1 to 200, default 50) and `cursor`. `firstSeen` and `lastSeen` are event times (the entries' `timestamp`). `occurrenceCount` counts every occurrence since the group appeared, so it can be higher than the number of entries retention has kept. A group whose entries have all been deleted by retention is removed too. Entries ingested before error grouping existed (before `v0.2.0`) have no fingerprint and are not grouped.
+
 ## Project structure
 
 ```
@@ -422,6 +467,8 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **API keys stored as a hash plus a prefix.** The short prefix allows a fast lookup, and the SHA-256 hash means a database leak doesn't expose usable keys. A fast hash is fine here (unlike for passwords) because a key is 32 random bytes: there is nothing to guess.
 - **Stateless JWT login, signed with HS256.** The backend both issues and checks the tokens, so one shared secret is enough; RSA key pairs only pay off when other services must verify tokens. Tokens are short-lived and there is no refresh token or server-side session. **Trade-off:** a token can't be revoked before it expires, so a short TTL keeps that window small.
 - **Retention by receive time, in batches.** Entries are deleted by `received_at` (the server's clock), not the client-reported `timestamp`, so a client with a wrong clock can neither keep entries forever nor lose fresh ones at once. Deletes run in batches of 10,000 rows, each its own transaction, found through a BRIN index on `received_at` (tiny, because rows arrive in time order). **Trade-off:** an entry with an old event time stays visible until it is `TRACEWELL_RETENTION_DAYS` days past its *arrival*. Table partitioning by day would make deletes instant, but it is not needed at this scale.
+- **Error fingerprints ignore line numbers and the exception message.** The exception class plus the method names of the top 5 frames say what failed and where, and they stay the same when a redeploy only moves code. Messages usually hold ids and values that would split one bug into thousands of groups. **Trade-off:** two different failures thrown as the same exception class in the same method (say "card declined" and "provider timeout", both a `PaymentFailedException` from `PaymentService.charge`) are one group. Their messages are still visible in the drill-down. A JDK or framework upgrade that changes the top frames starts new groups.
+- **Fingerprints are computed at ingestion and counted by the batch writer.** The CPU work happens on the request threads, in parallel. The single writer thread only adds one upsert per distinct group to the transaction that inserts the batch, so groups and entries always agree. Grouping happens once per entry, so a later change to the rules applies only to new entries.
 - **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
 - **Explorer filters live in the URL.** The query string is the single source of truth, so a view can be bookmarked or shared. Relative ranges ("last hour") are resolved to absolute times once per search, so **Load more** keeps paging through the same window while new logs arrive.
 - **The UI keeps the login token in `localStorage`.** It survives reloads and new tabs, which a short-lived token without refresh needs to stay usable. **Trade-off:** any script running on the page could read it. The UI therefore never renders log content (or anything else from the API) as HTML, and the token expires after an hour.
@@ -438,6 +485,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
 - CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
 - Log content is treated as untrusted and is never rendered as HTML in the UI.
+- Error group titles come from the exception class and the place it was thrown, or from the normalized message of the first occurrence. If an error message contains personal data that is not a number (an email address, a name), the title contains it too. A group is removed when retention has deleted all of its entries.
 - Logs are deleted after `TRACEWELL_RETENTION_DAYS` days (30 by default). Keep this as short as you can: personal data in logs should not be kept longer than needed.
 
 ## Roadmap
@@ -450,7 +498,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 5: Logback appender and demo app.** Async batching appender with retries and drop-on-overload, demo shop app
 - [x] **Phase 6: Angular UI.** Login, projects and keys, log explorer
 - [x] **Phase 9: Hardening and ship.** Retention job, required test coverage, docs → **`v0.1.0`** (a deployment guide follows later)
-- [ ] **Phase 7: Error grouping** → `v0.2.0`
+- [x] **Phase 7: Error grouping.** Fingerprints at ingestion, error groups with counts, group list and drill-down → **`v0.2.0`**
 - [ ] **Phase 8: Live tail** → `v0.3.0`
 
 ## Future work

@@ -1,6 +1,7 @@
 package io.github.adicefo.tracewell.ingest;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -81,6 +82,50 @@ class LogbackAppenderIngestTest extends ApiTestSupport {
         assertThat(error.get("exceptionClass")).isEqualTo("java.lang.IllegalStateException");
         assertThat((String) error.get("stackTrace")).startsWith("java.lang.IllegalStateException: Card declined");
         assertThat(error.get("properties")).isEqualTo(Map.of("orderId", "1234"));
+    }
+
+    @Test
+    void realExceptionsAreGroupedByWhereTheyWereThrown() throws Exception {
+        String token = newUserToken();
+        String projectId = createProject(token, "demo");
+        startAppender(createApiKey(token, projectId));
+
+        // Same exception from the same place with different messages: one group. Another place: another group.
+        for (int orderId = 1; orderId <= 3; orderId++) {
+            try {
+                chargeCard(orderId);
+            } catch (IllegalStateException e) {
+                logger.error("Payment failed for order {}", orderId, e);
+            }
+        }
+        try {
+            applyDiscount(null);
+        } catch (NullPointerException e) {
+            logger.error("Discount failed", e);
+        }
+        appender.stop();
+
+        List<Map<String, Object>> groups = await().atMost(Duration.ofSeconds(10))
+                .until(() -> errorGroups(token, projectId), items -> items.size() == 2);
+        assertThat(groups).extracting(g -> g.get("title"), g -> g.get("occurrenceCount")).containsExactlyInAnyOrder(
+                tuple("IllegalStateException in LogbackAppenderIngestTest.chargeCard", 3),
+                tuple("NullPointerException in LogbackAppenderIngestTest.applyDiscount", 1));
+    }
+
+    private static void chargeCard(int orderId) {
+        throw new IllegalStateException("Card declined for order " + orderId);
+    }
+
+    @SuppressWarnings({"DataFlowIssue", "ResultOfMethodCallIgnored"})
+    private static void applyDiscount(String coupon) {
+        coupon.trim();
+    }
+
+    private List<Map<String, Object>> errorGroups(String token, String projectId) throws Exception {
+        String body = mvc.perform(withToken(get("/api/projects/{id}/error-groups", projectId), token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(body, "$.items");
     }
 
     @Test

@@ -15,7 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Checks ownership, turns the raw parameters into a {@link LogFilter} and cuts the result into pages. */
 @Service
-class LogQueryService {
+public class LogQueryService {
 
     static final int DEFAULT_LIMIT = 50;
 
@@ -44,8 +44,28 @@ class LogQueryService {
         if (!errors.isEmpty()) {
             throw new InvalidRequestException(errors);
         }
+        return page(projectId, filter, cursor, request.limit());
+    }
 
-        int limit = request.limit() != null ? request.limit() : DEFAULT_LIMIT;
+    /**
+     * The entries of one error group, newest first, paged like {@link #find}. Checks ownership itself, so it is
+     * safe to call with ids straight from a request.
+     *
+     * @param limit already validated (1-200) or null for the default
+     */
+    public LogPage findByFingerprint(UUID ownerId, UUID projectId, String fingerprint, String cursor, Integer limit) {
+        projects.requireOwned(ownerId, projectId);
+
+        Map<String, String> errors = new TreeMap<>();
+        LogCursor parsedCursor = parseCursor(cursor, errors);
+        if (!errors.isEmpty()) {
+            throw new InvalidRequestException(errors);
+        }
+        return page(projectId, LogFilter.fingerprint(fingerprint), parsedCursor, limit);
+    }
+
+    private LogPage page(UUID projectId, LogFilter filter, LogCursor cursor, Integer requestedLimit) {
+        int limit = requestedLimit != null ? requestedLimit : DEFAULT_LIMIT;
         // One extra row tells whether there is a next page without a separate count query.
         List<LogEntry> rows = logs.find(projectId, filter, cursor, limit + 1);
         if (rows.size() <= limit) {
@@ -62,7 +82,7 @@ class LogQueryService {
             errors.putIfAbsent("to", "must be after from");
         }
         return new LogFilter(request.from(), request.to(), parseLevels(request.level(), errors),
-                blankToNull(request.service()), blankToNull(request.q()), parseProperty(request.prop(), errors));
+                blankToNull(request.service()), blankToNull(request.q()), parseProperty(request.prop(), errors), null);
     }
 
     private static Set<String> parseLevels(List<String> values, Map<String, String> errors) {

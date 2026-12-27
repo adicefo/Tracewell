@@ -3,6 +3,7 @@ package io.github.adicefo.tracewell.ingest;
 import io.github.adicefo.tracewell.apikey.AuthenticatedApiKey;
 import io.github.adicefo.tracewell.common.error.InvalidRequestException;
 import io.github.adicefo.tracewell.common.error.TooManyRequestsException;
+import io.github.adicefo.tracewell.errorgroup.ErrorFingerprint;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,18 +69,25 @@ public class IngestService {
     }
 
     private PendingLogEntry normalize(AuthenticatedApiKey key, Instant receivedAt, IngestRequest.Entry entry) {
+        String level = entry.level().strip().toUpperCase(Locale.ROOT);
+        String message = truncate(withoutNul(entry.message()), properties.maxMessageLength());
+        String exceptionClass = optional(entry.exceptionClass());
+        String stackTrace = truncate(withoutNul(entry.stackTrace()), properties.maxStackTraceLength());
         return new PendingLogEntry(
                 // Always the key's project: nothing in the payload can choose where entries are written.
                 key.projectId(),
                 entry.timestamp() != null ? entry.timestamp() : receivedAt,
                 receivedAt,
-                entry.level().strip().toUpperCase(Locale.ROOT),
+                level,
                 optional(entry.service()),
                 optional(entry.logger()),
-                truncate(withoutNul(entry.message()), properties.maxMessageLength()),
-                optional(entry.exceptionClass()),
-                truncate(withoutNul(entry.stackTrace()), properties.maxStackTraceLength()),
-                propertiesJson(entry.properties()));
+                message,
+                exceptionClass,
+                stackTrace,
+                propertiesJson(entry.properties()),
+                // Computed here, on the request thread, from the values that are stored, so the single writer
+                // thread only has to bind them.
+                ErrorFingerprint.of(level, message, exceptionClass, stackTrace).orElse(null));
     }
 
     private String propertiesJson(Map<String, String> props) {
