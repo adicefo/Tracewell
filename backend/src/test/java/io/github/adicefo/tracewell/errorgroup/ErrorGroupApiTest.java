@@ -183,6 +183,105 @@ class ErrorGroupApiTest extends ApiTestSupport {
                 .andExpect(status().isUnauthorized());
     }
 
+    @Test
+    void cursorsOfAnotherProjectNeverShowItsEntriesOrGroups() throws Exception {
+        // The same fingerprint in both projects: only the project scope keeps the entries apart.
+        String fingerprint = "a".repeat(64);
+        String aliceGroup = insertGroup(projectId, fingerprint, NOON);
+        for (int i = 0; i < 3; i++) {
+            insertEntry(projectId, fingerprint, NOON.minusSeconds(i), "alice " + i);
+        }
+        String bob = newUserToken();
+        String bobProject = createProject(bob, "bob-app");
+        String bobGroup = insertGroup(bobProject, fingerprint, NOON);
+        for (int i = 0; i < 3; i++) {
+            insertEntry(bobProject, fingerprint, NOON.minusSeconds(i), "bob " + i);
+        }
+
+        String aliceEntriesCursor = JsonPath.read(body(logs(aliceGroup, "limit", "1")), "$.nextCursor");
+        String bobPage = body(mvc.perform(withToken(
+                get("/api/projects/{id}/error-groups/{groupId}/logs", bobProject, bobGroup)
+                        .param("cursor", aliceEntriesCursor), bob)));
+        assertThat(JsonPath.<List<String>>read(bobPage, "$.items[*].message")).containsExactly("bob 1", "bob 2");
+
+        insertGroup(projectId, "b".repeat(64), NOON.minusSeconds(10));
+        String aliceGroupsCursor = JsonPath.read(body(list("limit", "1")), "$.nextCursor");
+        String bobGroups = body(mvc.perform(withToken(
+                get("/api/projects/{id}/error-groups", bobProject).param("cursor", aliceGroupsCursor), bob)));
+        assertThat(JsonPath.<List<Object>>read(bobGroups, "$.items")).isEmpty();
+    }
+
+    @Test
+    void anotherUsersCursorDoesNotOpenAnotherUsersProject() throws Exception {
+        insertGroup(projectId, "a".repeat(64), NOON);
+        insertGroup(projectId, "b".repeat(64), NOON.minusSeconds(1));
+        String cursor = JsonPath.read(body(list("limit", "1")), "$.nextCursor");
+        String bob = newUserToken();
+
+        mvc.perform(withToken(get("/api/projects/{id}/error-groups", projectId).param("cursor", cursor), bob))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void messageWithNulCharactersIsGroupedLikeTheSameMessageWithout() throws Exception {
+        String key = createApiKey(token, projectId);
+        // NUL is stripped before the fingerprint is computed, so it can neither fail the batch nor split the group.
+        mvc.perform(json(post("/api/ingest"), """
+                        {"entries": [
+                          {"level": "ERROR", "message": "Could not save order 1"},
+                          {"level": "ERROR", "message": "Could not\\u0000 save order\\u0000 2"}
+                        ]}
+                        """).header("X-API-Key", key))
+                .andExpect(status().isAccepted());
+        await().atMost(Duration.ofSeconds(10)).until(() -> rowCount() == 2);
+
+        String groups = body(list());
+        assertThat(JsonPath.<List<Integer>>read(groups, "$.items[*].occurrenceCount")).containsExactly(2);
+        assertThat(JsonPath.<List<String>>read(groups, "$.items[*].title")).containsExactly("Could not save order <num>");
+    }
+
+    @Test
+    void oversizedMessageAndStackTraceStillGroupByWhereTheErrorWasThrown() throws Exception {
+        String key = createApiKey(token, projectId);
+        String frames = "\\n\\tat com.shop.Discounts.apply(Discounts.java:21)\\n\\tat com.shop.Orders.place(Orders.java:50)";
+        String hugeTail = "x".repeat(70_000);
+        // The second trace is cut at the server's limit; the top frames survive, so the group is the same.
+        mvc.perform(json(post("/api/ingest"), """
+                        {"entries": [
+                          {"level": "ERROR", "message": "failed", "exceptionClass": "java.lang.IllegalStateException",
+                           "stackTrace": "java.lang.IllegalStateException%s"},
+                          {"level": "ERROR", "message": "%s", "exceptionClass": "java.lang.IllegalStateException",
+                           "stackTrace": "java.lang.IllegalStateException%s\\n%s"}
+                        ]}
+                        """.formatted(frames, "m".repeat(40_000), frames, hugeTail)).header("X-API-Key", key))
+                .andExpect(status().isAccepted());
+        await().atMost(Duration.ofSeconds(10)).until(() -> rowCount() == 2);
+
+        String groups = body(list());
+        assertThat(JsonPath.<List<Integer>>read(groups, "$.items[*].occurrenceCount")).containsExactly(2);
+        assertThat(JsonPath.<List<String>>read(groups, "$.items[*].title"))
+                .containsExactly("IllegalStateException in Discounts.apply");
+    }
+
+    @Test
+    void sameErrorInTwoProjectsOfOneUserIsTwoSeparateGroups() throws Exception {
+        String otherProject = createProject(token, "other");
+        String body = """
+                {"entries": [{"level": "ERROR", "message": "Could not save order 7"}]}
+                """;
+        for (String project : List.of(projectId, otherProject)) {
+            mvc.perform(json(post("/api/ingest"), body).header("X-API-Key", createApiKey(token, project)))
+                    .andExpect(status().isAccepted());
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> rowCount() == 1
+                && jdbc.queryForObject("SELECT count(*) FROM log_entries WHERE project_id = ?::uuid", Long.class,
+                otherProject) == 1);
+
+        assertThat(JsonPath.<List<Integer>>read(body(list()), "$.items[*].occurrenceCount")).containsExactly(1);
+        String otherGroups = body(mvc.perform(withToken(get("/api/projects/{id}/error-groups", otherProject), token)));
+        assertThat(JsonPath.<List<Integer>>read(otherGroups, "$.items[*].occurrenceCount")).containsExactly(1);
+    }
+
     // --- Invalid parameters ---
 
     @ParameterizedTest

@@ -80,6 +80,23 @@ class LogBatchWriterTest extends ApiTestSupport {
                 deletedProject)).isZero();
     }
 
+    @Test
+    void sameFingerprintInTwoProjectsOfOneBatchIsCountedPerProject() {
+        UUID owner = jdbc.queryForObject("INSERT INTO users (email, password_hash) VALUES (?, 'hash') RETURNING id",
+                UUID.class, uniqueEmail());
+        UUID otherProject = jdbc.queryForObject(
+                "INSERT INTO projects (owner_id, name) VALUES (?, 'other') RETURNING id", UUID.class, owner);
+
+        write(List.of(
+                entry(projectId, "ERROR", "npe", "com.shop.Npe", NOON),
+                entry(otherProject, "ERROR", "npe", "com.shop.Npe", NOON),
+                entry(otherProject, "ERROR", "npe", "com.shop.Npe", NOON.plusSeconds(1))));
+
+        assertThat(groups()).extracting(g -> g.get("occurrence_count")).containsExactly(1L);
+        assertThat(jdbc.queryForObject("SELECT occurrence_count FROM error_groups WHERE project_id = ?", Long.class,
+                otherProject)).isEqualTo(2L);
+    }
+
     /** Stopping the writer drains the queue, so everything is written when this returns. */
     private void write(List<PendingLogEntry> batch) {
         LogEntryQueue queue = new LogEntryQueue(batch.size());
