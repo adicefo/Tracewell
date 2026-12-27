@@ -40,7 +40,7 @@ class LogEntryQueueTest {
 
     private static List<PendingLogEntry> entries(int count) {
         PendingLogEntry entry = new PendingLogEntry(UUID.randomUUID(), Instant.now(), Instant.now(), "INFO",
-                null, null, "message", null, null, "{}");
+                null, null, "message", null, null, "{}", null);
         return Collections.nCopies(count, entry);
     }
 }
