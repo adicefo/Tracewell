@@ -54,4 +54,32 @@ describe('SseParser', () => {
 
     expect(events.map((e) => e.event)).toEqual(['log', 'message']);
   });
+
+  it('treats a field line without a colon as a field with an empty value', () => {
+    // `data` alone is an empty data line, which still makes an event.
+    expect(new SseParser().push('data\n\n')).toEqual([{ event: 'message', id: null, data: '' }]);
+    expect(new SseParser().push('data:\n\n')).toEqual([{ event: 'message', id: null, data: '' }]);
+  });
+
+  it('ignores unknown fields and retry', () => {
+    const events = new SseParser().push('retry:5000\nfoo:bar\nevent:log\ndata:x\n\n');
+
+    expect(events).toEqual([{ event: 'log', id: null, data: 'x' }]);
+  });
+
+  it('does not dispatch an event that has no data line', () => {
+    expect(new SseParser().push('event:log\nid:5\n\n')).toEqual([]);
+  });
+
+  it('reports the id of an event without a name as a plain message', () => {
+    expect(new SseParser().push('id:9\ndata:x\n\n')).toEqual([
+      { event: 'message', id: '9', data: 'x' },
+    ]);
+  });
+
+  it('keeps colons inside values', () => {
+    const events = new SseParser().push('data:{"a":"b:c"}\n\n');
+
+    expect(events[0].data).toBe('{"a":"b:c"}');
+  });
 });

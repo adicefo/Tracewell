@@ -250,4 +250,150 @@ describe('LiveTailPage', () => {
 
     expect(TestBed.inject(Router).url).toBe('/projects/p1/logs?range=all&service=billing');
   });
+
+  describe('corner cases', () => {
+    const detail = () => element().querySelector('app-log-detail');
+    const refused = (status: number) => new HttpErrorResponse({ status, error: { detail: 'no' } });
+
+    it('counts everything that arrives while paused, holds only the newest MAX_ROWS, and caps the merge', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      await send(log(entry(1)));
+
+      button('Pause').click();
+      const paused = MAX_ROWS + 10;
+      for (let id = 2; id < 2 + paused; id++) {
+        fake.last.events.next(log(entry(id)));
+      }
+      await harness.fixture.whenStable();
+
+      expect(text()).toContain(`${paused} new entries while paused`);
+      expect(rows()).toHaveLength(1);
+
+      button('Resume').click();
+      await harness.fixture.whenStable();
+
+      // 510 held back, 500 kept; with the one already on screen that is 501, so the oldest (id 1) falls off.
+      expect(rows()).toHaveLength(MAX_ROWS);
+      expect(rows()[0].textContent).toContain(`message ${paused + 1}`);
+      expect(rows()[MAX_ROWS - 1].textContent).toContain(`message ${paused + 2 - MAX_ROWS}`);
+      expect(text()).not.toContain('while paused');
+    });
+
+    it('filters held entries when the levels change while paused', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      await send({ type: 'open' });
+      button('Pause').click();
+      await send(
+        log(entry(1, { level: 'INFO' })),
+        log(entry(2, { level: 'ERROR' })),
+        log(entry(3, { level: 'WARN' })),
+      );
+
+      await harness.navigateByUrl('/projects/p1/live?level=ERROR');
+      expect(fake.connections).toHaveLength(2);
+      expect(fake.last.levels).toEqual(['ERROR']);
+      // Still paused: the new connection must not show anything by itself.
+      expect(rows()).toHaveLength(0);
+
+      button('Resume').click();
+      await harness.fixture.whenStable();
+
+      expect(rows().map((r) => r.textContent)).toEqual([expect.stringContaining('message 2')]);
+    });
+
+    it('deselects the selected entry when the new levels exclude it, and keeps it when they do not', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      await send(log(entry(1, { level: 'INFO' })), log(entry(2, { level: 'ERROR' })));
+      (rows()[0] as HTMLElement).click(); // the ERROR entry
+      await harness.fixture.whenStable();
+      expect(detail()).not.toBeNull();
+
+      await harness.navigateByUrl('/projects/p1/live?level=ERROR,INFO');
+      expect(detail()).not.toBeNull();
+
+      await harness.navigateByUrl('/projects/p1/live?level=INFO');
+      expect(detail()).toBeNull();
+      expect(rows()).toHaveLength(1);
+    });
+
+    it('clears entries and the dropped count when another project is opened', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      await send(log(entry(1)), { type: 'dropped', count: 4 });
+      (rows()[0] as HTMLElement).click();
+      await harness.fixture.whenStable();
+      expect(text()).toContain('4 entries were skipped');
+
+      await harness.navigateByUrl('/projects/p2/live');
+
+      expect(fake.last.projectId).toBe('p2');
+      expect(fake.open).toBe(1);
+      expect(rows()).toHaveLength(0);
+      expect(detail()).toBeNull();
+      expect(text()).not.toContain('skipped');
+    });
+
+    it('still counts dropped notices while paused', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      await send({ type: 'open' });
+      button('Pause').click();
+
+      await send({ type: 'dropped', count: 5 });
+
+      expect(text()).toContain('5 entries were skipped');
+    });
+
+    // Fake timers stop Angular's whenStable from settling, so these navigate first (see above).
+    it('caps the reconnect delay at the last one and starts over after a successful open', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      vi.useFakeTimers();
+
+      // Two more failures than there are delays: the last two must both wait the longest delay.
+      for (let failure = 0; failure < RECONNECT_DELAYS_MS.length + 2; failure++) {
+        const delay = RECONNECT_DELAYS_MS[Math.min(failure, RECONNECT_DELAYS_MS.length - 1)];
+        const before = fake.connections.length;
+        fake.last.events.error(refused(0));
+        vi.advanceTimersByTime(delay - 1);
+        expect(fake.connections).toHaveLength(before);
+        vi.advanceTimersByTime(1);
+        expect(fake.connections).toHaveLength(before + 1);
+      }
+
+      sendNow({ type: 'open' });
+      const before = fake.connections.length;
+      fake.last.events.complete();
+      vi.advanceTimersByTime(RECONNECT_DELAYS_MS[0]);
+
+      expect(fake.connections).toHaveLength(before + 1);
+    });
+
+    it('retries server errors but not an expired session', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      vi.useFakeTimers();
+
+      fake.last.events.error(refused(503));
+      vi.advanceTimersByTime(RECONNECT_DELAYS_MS[0]);
+      expect(fake.connections).toHaveLength(2);
+
+      fake.last.events.error(refused(401));
+      harness.fixture.detectChanges();
+      vi.advanceTimersByTime(60_000);
+
+      expect(fake.connections).toHaveLength(2);
+      expect(text()).toContain('Not connected');
+    });
+
+    it('cancels a pending reconnect when the page is left', async () => {
+      await harness.navigateByUrl('/projects/p1/live');
+      vi.useFakeTimers();
+      fake.last.events.complete();
+      harness.fixture.detectChanges();
+      expect(text()).toContain('Reconnecting');
+
+      harness.fixture.destroy();
+      vi.advanceTimersByTime(60_000);
+
+      expect(fake.connections).toHaveLength(1);
+      expect(fake.open).toBe(0);
+    });
+  });
 });

@@ -152,7 +152,92 @@ describe('LiveTailService', () => {
 
     expect(signal?.aborted).toBe(true);
   });
+  it('decodes a multi-byte character that is split across two chunks', async () => {
+    const bytes = new TextEncoder().encode(
+      `event:log\ndata:${entryJson(1, 'caf\u00e9 \u{1F600}')}\n\n`,
+    );
+    // Cut inside the 4-byte emoji, the worst place.
+    const cut = bytes.indexOf(0xf0) + 2;
+    fetchMock.mockResolvedValue(bytesResponse([bytes.slice(0, cut), bytes.slice(cut)]));
+
+    const messages = await firstValueFrom(service.stream('p1', []).pipe(toArray()));
+
+    expect(messages.map(summary)).toEqual(['open', 'log caf\u00e9 \u{1F600}']);
+  });
+
+  it('treats a 200 response without a body as a failure of the connection', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 200 }));
+
+    const error = await firstValueFrom(service.stream('p1', [])).catch((e: unknown) => e);
+
+    // Not a 4xx, so the page retries it.
+    expect(error).toBeInstanceOf(HttpErrorResponse);
+    expect((error as HttpErrorResponse).status).toBe(200);
+  });
+
+  it('fails with the status and no body details when a 500 is not JSON', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>Bad gateway</html>', { status: 500 }));
+
+    const error = await firstValueFrom(service.stream('p1', [])).catch((e: unknown) => e);
+
+    expect((error as HttpErrorResponse).status).toBe(500);
+    expect((error as HttpErrorResponse).error).toBeNull();
+  });
+
+  it('reports a connection that breaks while reading as status 0', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(':connected\n\n'));
+        controller.error(new TypeError('network error'));
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(body, { status: 200 }));
+
+    // `open` comes first, then the stream fails.
+    const error = await firstValueFrom(service.stream('p1', []).pipe(toArray())).catch(
+      (e: unknown) => e,
+    );
+
+    expect((error as HttpErrorResponse).status).toBe(0);
+  });
+
+  it('emits nothing and fails nothing when aborted while reading', async () => {
+    fetchMock.mockImplementation((_url: string, init: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init.signal?.addEventListener('abort', () =>
+            controller.error(new DOMException('aborted', 'AbortError')),
+          );
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 200 }));
+    });
+    const seen: string[] = [];
+    const subscription = service.stream('p1', []).subscribe({
+      next: (message) => seen.push(message.type),
+      error: () => seen.push('error'),
+      complete: () => seen.push('complete'),
+    });
+    await vi.waitFor(() => expect(seen).toEqual(['open']));
+
+    subscription.unsubscribe();
+    // Let the rejected read() settle; a leaked rejection would fail the test run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(seen).toEqual(['open']);
+  });
 });
+
+/** A streamed response from raw bytes, to cut inside a character. */
+function bytesResponse(chunks: Uint8Array[]): Response {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      chunks.forEach((chunk) => controller.enqueue(chunk));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200 });
+}
 
 function summary(message: LiveTailMessage): string {
   switch (message.type) {
