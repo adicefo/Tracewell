@@ -21,12 +21,20 @@ export const authInterceptor: HttpInterceptorFn = (request, next) => {
   return next(authorized).pipe(
     catchError((error: unknown) => {
       if (error instanceof HttpErrorResponse && error.status === 401) {
-        auth.logout();
-        void router.navigate(['/login'], {
-          queryParams: { returnUrl: router.url, reason: 'expired' },
-        });
+        endExpiredSession(auth, router);
       }
       return throwError(() => error);
     }),
   );
 };
+
+/**
+ * Logs out and sends the user to the login page, which brings them back here afterwards. Also used by
+ * requests that bypass HttpClient (the live tail stream).
+ */
+export function endExpiredSession(auth: AuthService, router: Router): void {
+  auth.logout();
+  void router.navigate(['/login'], {
+    queryParams: { returnUrl: router.url, reason: 'expired' },
+  });
+}

@@ -65,3 +65,13 @@ tracewell:
     # How often the cleanup runs (first run one minute after startup), and rows deleted per statement.
     interval: ${TRACEWELL_RETENTION_INTERVAL:1h}
     batch-size: ${TRACEWELL_RETENTION_BATCH_SIZE:10000}
+  livetail:
+    # Entries waiting to be sent to one stream. A slow client gets entries dropped (and a `dropped` event),
+    # never a slower log writer.
+    buffer-size: ${TRACEWELL_LIVETAIL_BUFFER_SIZE:500}
+    # Keepalive comment after this long without entries: keeps proxies from closing idle streams and
+    # notices clients that went away.
+    heartbeat: ${TRACEWELL_LIVETAIL_HEARTBEAT:15s}
+    # Open streams per user and in total; each holds a buffer and a (virtual) thread.
+    max-streams-per-user: ${TRACEWELL_LIVETAIL_MAX_STREAMS_PER_USER:5}
+    max-streams: ${TRACEWELL_LIVETAIL_MAX_STREAMS:100}

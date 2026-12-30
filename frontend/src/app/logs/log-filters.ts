@@ -199,7 +199,8 @@ export function fromDateTimeLocal(value: string): string | null {
   return Number.isNaN(time) ? null : new Date(time).toISOString();
 }
 
-function parseLevels(value: unknown): Level[] {
+/** A `level` query parameter (comma-separated, any case); unknown levels are left out. */
+export function parseLevels(value: unknown): Level[] {
   const raw = Array.isArray(value) ? value : [value];
   const levels = raw
     .filter((v): v is string => typeof v === 'string')

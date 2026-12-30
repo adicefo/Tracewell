@@ -36,6 +36,11 @@ export const routes: Routes = [
         loadComponent: () => import('./logs/log-explorer').then((m) => m.LogExplorer),
       },
       {
+        path: 'live',
+        title: 'Live tail · Tracewell',
+        loadComponent: () => import('./livetail/live-tail-page').then((m) => m.LiveTailPage),
+      },
+      {
         path: 'errors',
         title: 'Errors · Tracewell',
         loadComponent: () => import('./errors/error-groups-page').then((m) => m.ErrorGroupsPage),

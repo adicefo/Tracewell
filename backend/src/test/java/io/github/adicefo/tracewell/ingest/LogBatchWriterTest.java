@@ -6,8 +6,12 @@ import static org.assertj.core.api.Assertions.tuple;
 import io.github.adicefo.tracewell.ApiTestSupport;
 import io.github.adicefo.tracewell.errorgroup.ErrorFingerprint;
 import io.github.adicefo.tracewell.errorgroup.ErrorGroupRepository;
+import io.github.adicefo.tracewell.livetail.LiveTailBroker;
+import io.github.adicefo.tracewell.livetail.LiveTailProperties;
+import io.github.adicefo.tracewell.query.LogEntry;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +40,16 @@ class LogBatchWriterTest extends ApiTestSupport {
     ErrorGroupRepository errorGroups;
 
     UUID projectId;
+
+    /** What the writer handed to the live tail, as (project, entry). */
+    final List<Map.Entry<UUID, LogEntry>> published = new ArrayList<>();
+
+    LiveTailBroker liveTail = new LiveTailBroker(liveTailProperties()) {
+        @Override
+        public void publish(UUID project, LogEntry entry) {
+            published.add(Map.entry(project, entry));
+        }
+    };
 
     @BeforeEach
     void createProject() {
@@ -97,10 +111,59 @@ class LogBatchWriterTest extends ApiTestSupport {
                 otherProject)).isEqualTo(2L);
     }
 
+    @Test
+    void publishesWrittenEntriesWithTheirStoredIdsAndTimestamps() {
+        // Nanoseconds: PostgreSQL keeps microseconds, and the live tail must show what the explorer shows.
+        Instant timestamp = Instant.parse("2026-01-01T12:00:00.123456789Z");
+        write(List.of(
+                entry(projectId, "INFO", "first", null, timestamp),
+                entry(projectId, "ERROR", "second", "com.shop.Npe", NOON)));
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, message FROM log_entries WHERE project_id = ? ORDER BY id", projectId);
+        assertThat(published).extracting(Map.Entry::getKey).containsOnly(projectId);
+        assertThat(published).extracting(p -> p.getValue().id(), p -> p.getValue().message())
+                .containsExactly(
+                        tuple(rows.get(0).get("id"), "first"),
+                        tuple(rows.get(1).get("id"), "second"));
+        LogEntry first = published.getFirst().getValue();
+        assertThat(first.timestamp()).isEqualTo(Instant.parse("2026-01-01T12:00:00.123457Z"));
+        assertThat(first.receivedAt()).isNotNull();
+        assertThat(first.properties()).isEqualTo("{}");
+    }
+
+    @Test
+    void rowByRowFallbackPublishesOnlyWhatWasWritten() {
+        write(List.of(
+                entry(projectId, "INFO", "kept", null, NOON),
+                entry(UUID.randomUUID(), "INFO", "dropped", null, NOON)));
+
+        assertThat(published).extracting(p -> p.getValue().message()).containsExactly("kept");
+    }
+
+    @Test
+    void aFailingLiveTailDoesNotStopTheWrite() {
+        liveTail = new LiveTailBroker(liveTailProperties()) {
+            @Override
+            public void publish(UUID project, LogEntry entry) {
+                throw new IllegalStateException("broken");
+            }
+        };
+
+        write(List.of(entry(projectId, "INFO", "one", null, NOON), entry(projectId, "INFO", "two", null, NOON)));
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM log_entries WHERE project_id = ?", Long.class, projectId))
+                .isEqualTo(2);
+    }
+
+    private static LiveTailProperties liveTailProperties() {
+        return new LiveTailProperties(500, Duration.ofSeconds(15), 5, 100);
+    }
+
     /** Stopping the writer drains the queue, so everything is written when this returns. */
     private void write(List<PendingLogEntry> batch) {
         LogEntryQueue queue = new LogEntryQueue(batch.size());
-        LogBatchWriter writer = new LogBatchWriter(queue, jdbc, transaction, errorGroups, new IngestProperties(
+        LogBatchWriter writer = new LogBatchWriter(queue, jdbc, transaction, errorGroups, liveTail, new IngestProperties(
                 DataSize.ofMegabytes(1), 500, 32768, 65536, 20, 500, batch.size(),
                 Duration.ofMinutes(1), new IngestProperties.RateLimit(100, 20, Duration.ofSeconds(1))));
         assertThat(queue.offerAll(batch)).isTrue();
