@@ -22,6 +22,7 @@ Create a project, get an API key, point your app at Tracewell (over plain HTTP o
 - [Sending logs](#sending-logs)
 - [Querying logs](#querying-logs)
 - [Error groups](#error-groups)
+- [Live tail](#live-tail)
 - [Project structure](#project-structure)
 - [Development](#development)
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
@@ -43,7 +44,7 @@ MVP (`v0.1.0`):
 After the MVP:
 
 - **Error grouping** (`v0.2.0`). ERROR and FATAL entries are grouped by a fingerprint of the exception and where it was thrown (or of the message when there is no exception). The **Errors** tab lists the groups with their counts and when they were first and last seen, and opens each group's occurrences.
-- **Live tail** (`v0.3.0`). Watch logs arrive in real time (Server-Sent Events), with pause/resume and a level filter.
+- **Live tail** (`v0.3.0`). The **Live tail** tab shows a project's new entries a moment after they are stored (Server-Sent Events), with pause/resume and a level filter.
 
 ## Architecture
 
@@ -61,6 +62,7 @@ flowchart LR
         R[Query API<br/>logs and error groups]
         AU[Auth, projects, keys<br/>JWT]
         RT[Retention job<br/>hourly]
+        LT[Live tail<br/>SSE streams]
     end
 
     DB[(PostgreSQL)]
@@ -71,6 +73,8 @@ flowchart LR
     I -- 202 Accepted --> Q
     Q --> W
     W -- batched INSERT<br/>+ error group upsert --> DB
+    W -- after commit --> LT
+    LT -- text/event-stream --> UI
     UI -- Bearer JWT --> R
     UI -- Bearer JWT --> AU
     R --> DB
@@ -84,9 +88,11 @@ flowchart LR
 
 **Querying.** The web UI calls `GET /api/projects/{id}/logs` with filters. Results come back newest first and use keyset (cursor) pagination, so deep pages stay fast and no rows are duplicated or skipped while new logs arrive.
 
+**Live tail.** After each batch is committed, the writer hands its entries to the live tail, which copies each one into the buffer of every open stream for that project (and level filter). Each stream has its own small buffer and its own virtual thread that writes to the browser, so a slow or stalled browser can never hold up the writer: when its buffer is full, entries are skipped for that stream and the browser is told how many. Since entries are published only after the commit, the stream shows exactly what the explorer can find.
+
 **Retention.** Once an hour a background job deletes entries received more than `TRACEWELL_RETENTION_DAYS` days ago (30 by default), in small batches so it never competes with ingestion for long. Then it removes the error groups that have no entries left.
 
-**Isolation.** Every query on logs, keys and error groups is scoped to a project, and the backend checks that the project belongs to the signed-in user.
+**Isolation.** Every query on logs, keys and error groups, and every live tail stream, is scoped to a project, and the backend checks that the project belongs to the signed-in user.
 
 ## Tech stack
 
@@ -143,6 +149,7 @@ The Angular dev server proxies `/api/*` to the backend (`frontend/proxy.conf.jso
 3. Send logs: run that `curl`, or start the demo app with the key: `TRACEWELL_API_KEY=tw_... ./mvnw -pl demo-app -am spring-boot:run` in bash, or `$env:TRACEWELL_API_KEY="tw_..."; .\mvnw.cmd -pl demo-app -am spring-boot:run` in PowerShell. You can also put `TRACEWELL_API_KEY=tw_...` in `.env` once.
 4. Open the **Logs** tab. Pick a time range (presets apply at once), toggle levels, search messages, filter by service or by one property (`key=value`), then click **Search**. Click a row to see the full entry (stack trace, properties). In the detail panel, the filter icons next to the service and each property narrow the search to that value. **Load more** fetches older entries.
 5. Open the **Errors** tab to see the ERROR and FATAL entries grouped, most recently seen first. Click a group to see its occurrences, newest first, and click one for its stack trace. In this view, the filter icons in the detail panel open the log explorer with that filter over all time, for example everything logged for the same `orderId`.
+6. Open the **Live tail** tab to watch new entries arrive, newest first (the last 500 stay on screen). Toggle levels to see only some of them. **Pause** keeps the connection open and holds new entries back until **Resume**; **Clear** empties the list. Click a row for the details. If the connection drops, the page reconnects on its own; entries written in the meantime are not replayed there, but the **Logs** tab has them.
 
 The filters are kept in the URL (for example `/projects/<id>/logs?range=1h&level=ERROR&q=timeout`), so reloading, the back button and shared links show the same view. Logins last as long as the token (`TRACEWELL_JWT_TTL`, 1 hour by default); after that the UI asks you to log in again and returns you to the page you were on.
 
@@ -174,10 +181,13 @@ Settings come from environment variables. Docker Compose, the backend and the de
 | `TRACEWELL_RETENTION_DAYS` | `30` | Log entries received more than this many days ago are deleted. `0` keeps everything. |
 | `TRACEWELL_RETENTION_INTERVAL` | `1h` | How often the retention job runs (the first run is one minute after startup) |
 | `TRACEWELL_RETENTION_BATCH_SIZE` | `10000` | Rows the retention job deletes per statement |
+| `TRACEWELL_LIVETAIL_BUFFER_SIZE` | `500` | Entries waiting to be sent to one live tail stream. When a browser falls behind, further entries are skipped for it (and counted) instead of slowing down ingestion. |
+| `TRACEWELL_LIVETAIL_HEARTBEAT` | `15s` | A keepalive is sent after this long without entries, so proxies keep the stream open and closed connections are noticed |
+| `TRACEWELL_LIVETAIL_MAX_STREAMS_PER_USER` / `..._MAX_STREAMS` | `5` / `100` | Open live tail streams per user (browser tabs) and in total; more get `429` |
 | `TRACEWELL_URL` / `TRACEWELL_API_KEY` / `TRACEWELL_DEMO_INTERVAL` | `http://localhost:8080` / *(empty)* / `2s` | Demo app only: where to send logs, the project's API key, how often an order is simulated |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_PORT` | `tracewell` / `tracewell` / `tracewell` / `15432` | Used by `docker-compose.yml` only |
 
-Error grouping needs no settings. Settings for live tail will be added here with it.
+Error grouping needs no settings. The live tail page in the UI keeps the newest 500 entries on screen (`MAX_ROWS` in `live-tail-page.ts`).
 
 ## Using the API
 
@@ -426,6 +436,34 @@ curl http://localhost:8080/api/projects/<projectId>/error-groups/<groupId>/logs 
 
 The entries have the same fields as in `GET /logs`. Both endpoints take `limit` (1 to 200, default 50) and `cursor`. `firstSeen` and `lastSeen` are event times (the entries' `timestamp`). `occurrenceCount` counts every occurrence since the group appeared, so it can be higher than the number of entries retention has kept. A group whose entries have all been deleted by retention is removed too. Entries ingested before error grouping existed (before `v0.2.0`) have no fingerprint and are not grouped.
 
+## Live tail
+
+`GET /api/projects/{id}/logs/stream` is a [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream of the project's new entries, sent a moment after they are stored. `level` (optional, like in `GET /logs`) keeps only some levels. It needs the same `Authorization: Bearer` header as the other endpoints.
+
+```bash
+# -N: print events as they arrive. Send some logs from another terminal to see them.
+curl -N "http://localhost:8080/api/projects/<projectId>/logs/stream?level=WARN,ERROR" -H "Authorization: Bearer $TOKEN"
+```
+
+```text
+:connected
+
+event:log
+id:10257
+data:{"id":10257,"timestamp":"2026-12-30T17:46:56.840432Z","level":"WARN","message":"Low stock","service":"shop",...}
+
+event:dropped
+data:{"count":12}
+
+:keepalive
+```
+
+- `log` events carry an entry with the same fields as in `GET /logs`; the event id is the entry id.
+- `dropped` says how many entries were skipped since the last notice because the client did not read fast enough. They are stored; only the stream missed them.
+- Lines starting with `:` are comments (sent when the stream opens and as a keepalive) and can be ignored.
+
+The stream only shows entries written while it is open; there is no replay of earlier ones (use `GET /logs`). It ends when the login token expires, so a client reconnects with its current token. Another user's project is `404`, an invalid `level` is `400`, and too many open streams are `429`.
+
 ## Project structure
 
 ```
@@ -469,6 +507,9 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - **Retention by receive time, in batches.** Entries are deleted by `received_at` (the server's clock), not the client-reported `timestamp`, so a client with a wrong clock can neither keep entries forever nor lose fresh ones at once. Deletes run in batches of 10,000 rows, each its own transaction, found through a BRIN index on `received_at` (tiny, because rows arrive in time order). **Trade-off:** an entry with an old event time stays visible until it is `TRACEWELL_RETENTION_DAYS` days past its *arrival*. Table partitioning by day would make deletes instant, but it is not needed at this scale.
 - **Error fingerprints ignore line numbers and the exception message.** The exception class plus the method names of the top 5 frames say what failed and where, and they stay the same when a redeploy only moves code. Messages usually hold ids and values that would split one bug into thousands of groups. **Trade-off:** two different failures thrown as the same exception class in the same method (say "card declined" and "provider timeout", both a `PaymentFailedException` from `PaymentService.charge`) are one group. Their messages are still visible in the drill-down. A JDK or framework upgrade that changes the top frames starts new groups.
 - **Fingerprints are computed at ingestion and counted by the batch writer.** The CPU work happens on the request threads, in parallel. The single writer thread only adds one upsert per distinct group to the transaction that inserts the batch, so groups and entries always agree. Grouping happens once per entry, so a later change to the rules applies only to new entries.
+- **Live tail publishes after the commit, in memory.** The batch writer hands written entries to the open streams of their project, so a stream never shows an entry the database rejected, and there is no polling. **Trade-off:** streams only see entries written by the same backend instance (one instance is the design), and a stream that was disconnected does not get the entries it missed: the explorer has them. Replay via `Last-Event-ID` would need a query per reconnect and was left out.
+- **Slow live tail clients lose entries, ingestion never waits.** Each stream has a bounded buffer (500 entries) and its own virtual thread; the writer only offers entries to it. A browser that cannot keep up skips entries and is told how many. Streams end when their login token expires, so an open tab can't keep reading after the token is no longer valid.
+- **The live tail page uses `fetch`, not `EventSource`.** The browser's `EventSource` cannot send an `Authorization` header, and a token in the URL would end up in server and proxy access logs. Reading the stream with `fetch` keeps the token in the header, at the cost of a small hand-written SSE parser.
 - **Someone else's project returns 404, not 403.** The API never confirms that a project id exists unless it is yours.
 - **Explorer filters live in the URL.** The query string is the single source of truth, so a view can be bookmarked or shared. Relative ranges ("last hour") are resolved to absolute times once per search, so **Load more** keeps paging through the same window while new logs arrive.
 - **The UI keeps the login token in `localStorage`.** It survives reloads and new tabs, which a short-lived token without refresh needs to stay usable. **Trade-off:** any script running on the page could read it. The UI therefore never renders log content (or anything else from the API) as HTML, and the token expires after an hour.
@@ -484,7 +525,8 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - Passwords are hashed with BCrypt. Failed logins give the same answer, and take about the same time, whether or not the email has an account.
 - Set `TRACEWELL_JWT_SECRET` in every real deployment and keep it secret: anyone who has it can sign valid login tokens.
 - CORS is off unless you list origins in `TRACEWELL_CORS_ALLOWED_ORIGINS`; wildcards are refused.
-- Log content is treated as untrusted and is never rendered as HTML in the UI.
+- Log content is treated as untrusted and is never rendered as HTML in the UI, in the explorer as well as in live tail.
+- The live tail stream sends the login token in a header, never in the URL, so it does not end up in access logs.
 - Error group titles come from the exception class and the place it was thrown, or from the normalized message of the first occurrence. If an error message contains personal data that is not a number (an email address, a name), the title contains it too. A group is removed when retention has deleted all of its entries.
 - Logs are deleted after `TRACEWELL_RETENTION_DAYS` days (30 by default). Keep this as short as you can: personal data in logs should not be kept longer than needed.
 
@@ -499,7 +541,7 @@ CI (GitHub Actions) runs `./mvnw verify` and the frontend build and tests on eve
 - [x] **Phase 6: Angular UI.** Login, projects and keys, log explorer
 - [x] **Phase 9: Hardening and ship.** Retention job, required test coverage, docs → **`v0.1.0`** (a deployment guide follows later)
 - [x] **Phase 7: Error grouping.** Fingerprints at ingestion, error groups with counts, group list and drill-down → **`v0.2.0`**
-- [ ] **Phase 8: Live tail** → `v0.3.0`
+- [x] **Phase 8: Live tail.** SSE stream per project with level filter, pause/resume in the UI → `v0.3.0`
 
 ## Future work
 
