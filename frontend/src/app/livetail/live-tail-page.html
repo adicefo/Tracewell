@@ -1,0 +1,150 @@
+<div class="toolbar">
+  <span
+    class="connection connection-{{
+      paused() && connection() === 'live' ? 'paused' : connection()
+    }}"
+    role="status"
+  >
+    <span class="dot" aria-hidden="true"></span>
+    @switch (connection()) {
+      @case ('live') {
+        {{ paused() ? 'Paused' : 'Live' }}
+      }
+      @case ('connecting') {
+        Connecting…
+      }
+      @case ('reconnecting') {
+        Reconnecting…
+      }
+      @case ('error') {
+        Not connected
+      }
+    }
+  </span>
+
+  <mat-button-toggle-group
+    multiple
+    [value]="levels()"
+    aria-label="Levels"
+    hideMultipleSelectionIndicator
+    (change)="setLevels($event)"
+  >
+    @for (level of allLevels; track level) {
+      <mat-button-toggle [value]="level" class="level-toggle level-{{ level }}">
+        {{ level }}
+      </mat-button-toggle>
+    }
+  </mat-button-toggle-group>
+
+  <div class="actions">
+    <button
+      mat-flat-button
+      type="button"
+      (click)="togglePause()"
+      [disabled]="connection() === 'error'"
+    >
+      <mat-icon>{{ paused() ? 'play_arrow' : 'pause' }}</mat-icon>
+      {{ paused() ? 'Resume' : 'Pause' }}
+    </button>
+    <button mat-button type="button" (click)="clear()">Clear</button>
+  </div>
+</div>
+
+<div class="notices" aria-live="polite">
+  @if (paused() && newWhilePaused() > 0) {
+    <p class="notice">
+      {{ newWhilePaused() | number }} new {{ newWhilePaused() === 1 ? 'entry' : 'entries' }} while
+      paused.
+      <button mat-button type="button" (click)="togglePause()">Show</button>
+    </p>
+  }
+  @if (dropped() > 0) {
+    <p class="notice warn">
+      <mat-icon>warning</mat-icon>
+      {{ dropped() | number }} {{ dropped() === 1 ? 'entry was' : 'entries were' }} skipped because
+      they arrived faster than this page could receive them. They are stored; the Logs tab has them.
+    </p>
+  }
+  @if (connection() === 'reconnecting') {
+    <p class="notice">
+      Connection lost, trying again. Entries written in the meantime are not replayed here; the Logs
+      tab has them.
+    </p>
+  }
+</div>
+
+@if (connection() === 'error' && error()) {
+  <div class="state" role="alert">
+    <mat-icon>error</mat-icon>
+    <p>{{ error() }}</p>
+    <button mat-stroked-button (click)="retry()">Try again</button>
+  </div>
+} @else if (entries().length === 0) {
+  <div class="state">
+    <mat-icon>stream</mat-icon>
+    <p>
+      Waiting for new
+      {{ levels().length ? levels().join(', ') : '' }}
+      log entries…
+    </p>
+    <p class="hint">
+      Entries show up here a moment after they are sent, newest first (the last {{ maxRows }} are
+      kept). Older entries are in the Logs tab.
+    </p>
+  </div>
+} @else {
+  <div class="results" [class.with-detail]="selected()">
+    <div class="table-wrap">
+      <table mat-table [dataSource]="entries()" [trackBy]="trackById">
+        <ng-container matColumnDef="timestamp">
+          <th mat-header-cell *matHeaderCellDef>Time</th>
+          <td mat-cell *matCellDef="let entry" class="time">
+            {{ entry.timestamp | date: 'yyyy-MM-dd HH:mm:ss.SSS' }}
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="level">
+          <th mat-header-cell *matHeaderCellDef>Level</th>
+          <td mat-cell *matCellDef="let entry">
+            <span class="level level-{{ entry.level }}">{{ entry.level }}</span>
+          </td>
+        </ng-container>
+        <ng-container matColumnDef="service">
+          <th mat-header-cell *matHeaderCellDef>Service</th>
+          <td mat-cell *matCellDef="let entry" class="service">{{ entry.service }}</td>
+        </ng-container>
+        <ng-container matColumnDef="message">
+          <th mat-header-cell *matHeaderCellDef>Message</th>
+          <td mat-cell *matCellDef="let entry" class="message">
+            @if (entry.exceptionClass) {
+              <mat-icon class="exception-icon" [matTooltip]="entry.exceptionClass"
+                >bug_report</mat-icon
+              >
+            }
+            {{ entry.message }}
+          </td>
+        </ng-container>
+
+        <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
+        <tr
+          mat-row
+          *matRowDef="let row; columns: columns"
+          class="entry-row"
+          [class.selected]="selected()?.id === row.id"
+          tabindex="0"
+          [attr.aria-selected]="selected()?.id === row.id"
+          (click)="select(row)"
+          (keydown.enter)="select(row)"
+        ></tr>
+      </table>
+    </div>
+
+    @if (selected(); as entry) {
+      <app-log-detail
+        class="detail"
+        [entry]="entry"
+        (closed)="selected.set(null)"
+        (filterBy)="openInExplorer($event)"
+      />
+    }
+  </div>
+}

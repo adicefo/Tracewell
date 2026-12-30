@@ -8,7 +8,7 @@ import { toApiError } from '../core/api-error';
 import { Project, ProjectService } from './project.service';
 
 /**
- * Frame around one project's pages (logs, errors, keys). The pages only render once the project is known
+ * Frame around one project's pages (logs, live tail, errors, keys). The pages only render once the project is known
  * to exist and belong to the user, so they don't each have to handle a 404.
  */
 @Component({
@@ -39,6 +39,15 @@ import { Project, ProjectService } from './project.service';
           [active]="logs.isActive"
         >
           Logs
+        </a>
+        <a
+          mat-tab-link
+          routerLink="live"
+          routerLinkActive
+          #live="routerLinkActive"
+          [active]="live.isActive"
+        >
+          Live tail
         </a>
         <a
           mat-tab-link
