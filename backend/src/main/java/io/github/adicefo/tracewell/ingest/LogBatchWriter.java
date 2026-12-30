@@ -2,14 +2,19 @@ package io.github.adicefo.tracewell.ingest;
 
 import io.github.adicefo.tracewell.errorgroup.ErrorGroupRepository;
 import io.github.adicefo.tracewell.errorgroup.ErrorGroupRepository.Occurrence;
+import io.github.adicefo.tracewell.livetail.LiveTailBroker;
+import io.github.adicefo.tracewell.query.LogEntry;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,6 +24,8 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -26,7 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * One background thread that moves entries from {@link LogEntryQueue} into {@code log_entries}:
  * a multi-row batch insert as soon as {@code flush-size} entries are waiting, or {@code flush-interval}
  * after the oldest one arrived, whichever comes first. Entries with a fingerprint are counted into their
- * error groups in the same transaction.
+ * error groups in the same transaction. After the commit, the written entries go to the live tail.
  */
 @Component
 class LogBatchWriter implements SmartLifecycle {
@@ -39,6 +46,9 @@ class LogBatchWriter implements SmartLifecycle {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
             """;
 
+    // Returned for the live tail: the id, and both timestamps as stored (PostgreSQL keeps microseconds only).
+    private static final String[] RETURNED_COLUMNS = {"id", "timestamp", "received_at"};
+
     // Upper bound for one blocking wait, so a stop request is noticed quickly even with a long flush interval.
     private static final long MAX_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long STOP_TIMEOUT_MILLIS = 30_000;
@@ -47,6 +57,7 @@ class LogBatchWriter implements SmartLifecycle {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final ErrorGroupRepository errorGroups;
+    private final LiveTailBroker liveTail;
     private final int flushSize;
     private final long flushIntervalNanos;
 
@@ -54,11 +65,12 @@ class LogBatchWriter implements SmartLifecycle {
     private volatile Thread thread;
 
     LogBatchWriter(LogEntryQueue queue, JdbcTemplate jdbc, TransactionTemplate transaction,
-                   ErrorGroupRepository errorGroups, IngestProperties properties) {
+                   ErrorGroupRepository errorGroups, LiveTailBroker liveTail, IngestProperties properties) {
         this.queue = queue;
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.errorGroups = errorGroups;
+        this.liveTail = liveTail;
         this.flushSize = properties.flushSize();
         this.flushIntervalNanos = properties.flushInterval().toNanos();
     }
@@ -151,8 +163,9 @@ class LogBatchWriter implements SmartLifecycle {
         try {
             // One transaction, so a failed batch leaves no partial rows (or group counts) behind for the
             // fallback to duplicate.
+            KeyHolder written = new GeneratedKeyHolder();
             transaction.executeWithoutResult(status -> {
-                jdbc.batchUpdate(INSERT_SQL, new BatchPreparedStatementSetter() {
+                jdbc.batchUpdate(LogBatchWriter::prepareInsert, new BatchPreparedStatementSetter() {
                     @Override
                     public void setValues(PreparedStatement ps, int i) throws SQLException {
                         bind(ps, batch.get(i));
@@ -162,9 +175,10 @@ class LogBatchWriter implements SmartLifecycle {
                     public int getBatchSize() {
                         return batch.size();
                     }
-                });
+                }, written);
                 errorGroups.record(occurrences(batch));
             });
+            publish(batch, written.getKeyList());
         } catch (DataAccessException ex) {
             if (isDatabaseUnavailable(ex)) {
                 log.error("Dropped {} log entries: database unavailable ({})", batch.size(), describe(ex));
@@ -188,10 +202,16 @@ class LogBatchWriter implements SmartLifecycle {
         for (PendingLogEntry entry : batch) {
             try {
                 // Entry and its group count together: a group never counts an entry that was dropped.
+                KeyHolder written = new GeneratedKeyHolder();
                 transaction.executeWithoutResult(status -> {
-                    jdbc.update(INSERT_SQL, ps -> bind(ps, entry));
+                    jdbc.update(connection -> {
+                        PreparedStatement ps = prepareInsert(connection);
+                        bind(ps, entry);
+                        return ps;
+                    }, written);
                     errorGroups.record(occurrences(List.of(entry)));
                 });
+                publish(List.of(entry), written.getKeyList());
             } catch (DataAccessException ex) {
                 dropped++;
             }
@@ -200,6 +220,36 @@ class LogBatchWriter implements SmartLifecycle {
             log.warn("Dropped {} of {} log entries that the database rejected ({})",
                     dropped, batch.size(), describe(batchError));
         }
+    }
+
+    /**
+     * The live tail must never cost the database write, so a failure here is only logged. The returned rows
+     * come back in insert order (one per entry).
+     */
+    private void publish(List<PendingLogEntry> entries, List<Map<String, Object>> rows) {
+        try {
+            for (int i = 0; i < entries.size(); i++) {
+                PendingLogEntry entry = entries.get(i);
+                liveTail.publish(entry.projectId(), toLogEntry(entry, rows.get(i)));
+            }
+        } catch (RuntimeException ex) {
+            log.warn("Live tail skipped {} written log entries: {}", entries.size(), ex.getClass().getName());
+        }
+    }
+
+    private static LogEntry toLogEntry(PendingLogEntry entry, Map<String, Object> row) {
+        return new LogEntry(((Number) row.get("id")).longValue(), instant(row.get("timestamp")),
+                instant(row.get("received_at")), entry.level(), entry.service(), entry.logger(), entry.message(),
+                entry.exceptionClass(), entry.stackTrace(), entry.propertiesJson());
+    }
+
+    // The driver returns timestamptz as java.sql.Timestamp when it is read back without a target type.
+    private static Instant instant(Object value) {
+        return value instanceof OffsetDateTime odt ? odt.toInstant() : ((Timestamp) value).toInstant();
+    }
+
+    private static PreparedStatement prepareInsert(Connection connection) throws SQLException {
+        return connection.prepareStatement(INSERT_SQL, RETURNED_COLUMNS);
     }
 
     private static List<Occurrence> occurrences(List<PendingLogEntry> entries) {

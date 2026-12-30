@@ -3,11 +3,8 @@ package io.github.adicefo.tracewell.query;
 import io.github.adicefo.tracewell.common.error.InvalidRequestException;
 import io.github.adicefo.tracewell.project.ProjectService;
 import java.time.Instant;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -18,8 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 public class LogQueryService {
 
     static final int DEFAULT_LIMIT = 50;
-
-    private static final Set<String> LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL");
 
     // Roughly the range of timestamptz; an Instant can go further, which PostgreSQL would answer with an error.
     private static final Instant MIN_TIMESTAMP = Instant.parse("-4711-01-01T00:00:00Z");
@@ -81,23 +76,8 @@ public class LogQueryService {
         if (request.from() != null && request.to() != null && !request.from().isBefore(request.to())) {
             errors.putIfAbsent("to", "must be after from");
         }
-        return new LogFilter(request.from(), request.to(), parseLevels(request.level(), errors),
+        return new LogFilter(request.from(), request.to(), LogLevels.parse(request.level(), errors),
                 blankToNull(request.service()), blankToNull(request.q()), parseProperty(request.prop(), errors), null);
-    }
-
-    private static Set<String> parseLevels(List<String> values, Map<String, String> errors) {
-        Set<String> levels = new LinkedHashSet<>();
-        for (String value : values == null ? List.<String>of() : values) {
-            String level = value.strip().toUpperCase(Locale.ROOT);
-            if (level.isEmpty()) {
-                continue;
-            }
-            if (!LEVELS.contains(level)) {
-                errors.put("level", "must be one or more of TRACE, DEBUG, INFO, WARN, ERROR, FATAL");
-            }
-            levels.add(level);
-        }
-        return levels;
     }
 
     /** {@code key=value} split at the first {@code =}, so values may contain one but keys may not. */
