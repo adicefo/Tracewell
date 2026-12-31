@@ -31,9 +31,10 @@
     <p>No projects yet. Create one above, then add an API key to start sending logs.</p>
   </div>
 } @else {
+  <div class="wrapper">
   <div class="grid">
     @for (project of items(); track project.id) {
-      <mat-card appearance="outlined">
+      <mat-card appearance="outlined" [style.--accent]="accent(project)">
         <mat-card-header>
           <mat-card-title>
             <a [routerLink]="['/projects', project.id]">{{ project.name }}</a>
@@ -56,5 +57,6 @@
         </mat-card-actions>
       </mat-card>
     }
+  </div>
   </div>
 }

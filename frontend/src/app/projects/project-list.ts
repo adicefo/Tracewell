@@ -16,6 +16,9 @@ import { toApiError } from '../core/api-error';
 import { confirmAction } from '../core/confirm-dialog';
 import { Project, ProjectService } from './project.service';
 
+// Accent hues for the cards. Picked from the project id so a project keeps its color.
+const ACCENT_HUES = [262, 200, 165, 28, 340, 230, 95, 12];
+
 @Component({
   selector: 'app-project-list',
   imports: [
@@ -34,6 +37,14 @@ import { Project, ProjectService } from './project.service';
   styleUrl: './project-list.scss',
 })
 export class ProjectList {
+  protected accent(project: Project): string {
+    let hash = 0;
+    for (const char of project.id) {
+      hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    }
+    return `hsl(${ACCENT_HUES[hash % ACCENT_HUES.length]} 65% 48%)`;
+  }
+
   private readonly projects = inject(ProjectService);
   private readonly router = inject(Router);
   private readonly dialog = inject(MatDialog);
