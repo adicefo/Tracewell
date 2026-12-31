@@ -1,5 +1,5 @@
 import { DatePipe } from '@angular/common';
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
@@ -51,7 +51,18 @@ export class ProjectList {
   private readonly snackBar = inject(MatSnackBar);
 
   protected readonly items = signal<Project[]>([]);
-  protected readonly filteredItems = signal<Project[]>([]);
+  private readonly query = signal('');
+  protected readonly sortDirection = signal<'asc' | 'desc' | null>(null);
+  protected readonly filteredItems = computed(() => {
+    const text = this.query().toLowerCase();
+    const matching = this.items().filter((p) => p.name.toLowerCase().includes(text));
+    const direction = this.sortDirection();
+    if (!direction) {
+      return matching;
+    }
+    const sign = direction === 'asc' ? 1 : -1;
+    return matching.sort((a, b) => sign * a.name.localeCompare(b.name));
+  });
   protected readonly loading = signal(true);
   protected readonly loadError = signal<string | null>(null);
   protected readonly creating = signal(false);
@@ -73,7 +84,6 @@ export class ProjectList {
     this.loadError.set(null);
     this.projects.list().subscribe({
       next: (projects) => {
-        this.filteredItems.set(projects);
         this.items.set(projects);
         this.loading.set(false);
       },
@@ -113,13 +123,12 @@ export class ProjectList {
     });
   }
 
-  protected search(): void{
-    var text = this.searchForm.controls.query.value.trim();
-    if(!text) {
-      this.filteredItems.set(this.items());
-      return;
-    }
-    this.filteredItems.set(this.items().filter(project => project.name.toLowerCase().includes(text.toLowerCase())));
+  protected search(): void {
+    this.query.set(this.searchForm.controls.query.value.trim());
+  }
+
+  protected toggleSort(): void {
+    this.sortDirection.update((d) => (d === null ? 'asc' : d === 'asc' ? 'desc' : null));
   }
 
   protected delete(project: Project): void {

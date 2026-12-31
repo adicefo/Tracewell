@@ -1,5 +1,21 @@
 <header class="page-header">
   <h1>Projects</h1>
+  <button
+    mat-button
+    type="button"
+    class="sort-button"
+    (click)="toggleSort()"
+    [attr.aria-label]="'Sort by name, currently ' + (sortDirection() ?? 'unsorted')"
+  >
+    <mat-icon>{{
+      sortDirection() === 'asc'
+        ? 'arrow_upward'
+        : sortDirection() === 'desc'
+          ? 'arrow_downward'
+          : 'swap_vert'
+    }}</mat-icon>
+    Name
+  </button>
 </header>
 <div class="forms-wrapper">
   <form class="search-form" [formGroup]="searchForm" (ngSubmit)="search()" novalidate>
@@ -35,7 +51,12 @@
     <p>{{ loadError() }}</p>
     <button mat-stroked-button (click)="load()">Try again</button>
   </div>
-} @else if (filteredItems().length === 0) {
+} @else if (items().length > 0 && filteredItems().length === 0) {
+  <div class="state">
+    <mat-icon>search_off</mat-icon>
+    <p>No projects match your search.</p>
+  </div>
+} @else if (items().length === 0) {
   <div class="state">
     <mat-icon>folder_open</mat-icon>
     <p>No projects yet. Create one above, then add an API key to start sending logs.</p>
