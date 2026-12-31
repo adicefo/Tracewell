@@ -1,5 +1,5 @@
 import { DatePipe } from '@angular/common';
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
@@ -15,6 +15,9 @@ import { filter, switchMap } from 'rxjs';
 import { toApiError } from '../core/api-error';
 import { confirmAction } from '../core/confirm-dialog';
 import { Project, ProjectService } from './project.service';
+
+// Accent hues for the cards. Picked from the project id so a project keeps its color.
+const ACCENT_HUES = [262, 200, 165, 28, 340, 230, 95, 12];
 
 @Component({
   selector: 'app-project-list',
@@ -34,18 +37,42 @@ import { Project, ProjectService } from './project.service';
   styleUrl: './project-list.scss',
 })
 export class ProjectList {
+  protected accent(project: Project): string {
+    let hash = 0;
+    for (const char of project.id) {
+      hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    }
+    return `hsl(${ACCENT_HUES[hash % ACCENT_HUES.length]} 65% 48%)`;
+  }
+
   private readonly projects = inject(ProjectService);
   private readonly router = inject(Router);
   private readonly dialog = inject(MatDialog);
   private readonly snackBar = inject(MatSnackBar);
 
   protected readonly items = signal<Project[]>([]);
+  private readonly query = signal('');
+  protected readonly sortDirection = signal<'asc' | 'desc' | null>(null);
+  protected readonly filteredItems = computed(() => {
+    const text = this.query().toLowerCase();
+    const matching = this.items().filter((p) => p.name.toLowerCase().includes(text));
+    const direction = this.sortDirection();
+    if (!direction) {
+      return matching;
+    }
+    const sign = direction === 'asc' ? 1 : -1;
+    return matching.sort((a, b) => sign * a.name.localeCompare(b.name));
+  });
   protected readonly loading = signal(true);
   protected readonly loadError = signal<string | null>(null);
   protected readonly creating = signal(false);
 
   protected readonly form = inject(NonNullableFormBuilder).group({
     name: ['', [Validators.required, Validators.maxLength(100)]],
+  });
+  
+  protected readonly searchForm = inject(NonNullableFormBuilder).group({
+    query: [''],
   });
 
   constructor() {
@@ -94,6 +121,14 @@ export class ProjectList {
         }
       },
     });
+  }
+
+  protected search(): void {
+    this.query.set(this.searchForm.controls.query.value.trim());
+  }
+
+  protected toggleSort(): void {
+    this.sortDirection.update((d) => (d === null ? 'asc' : d === 'asc' ? 'desc' : null));
   }
 
   protected delete(project: Project): void {

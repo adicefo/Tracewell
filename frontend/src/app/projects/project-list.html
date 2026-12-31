@@ -1,7 +1,32 @@
 <header class="page-header">
   <h1>Projects</h1>
+  <button
+    mat-button
+    type="button"
+    class="sort-button"
+    (click)="toggleSort()"
+    [attr.aria-label]="'Sort by name, currently ' + (sortDirection() ?? 'unsorted')"
+  >
+    <mat-icon>{{
+      sortDirection() === 'asc'
+        ? 'arrow_upward'
+        : sortDirection() === 'desc'
+          ? 'arrow_downward'
+          : 'swap_vert'
+    }}</mat-icon>
+    Name
+  </button>
 </header>
-
+<div class="forms-wrapper">
+  <form class="search-form" [formGroup]="searchForm" (ngSubmit)="search()" novalidate>
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Search projects</mat-label>
+    <input matInput formControlName="query" placeholder="e.g. checkout-service" />
+  </mat-form-field>
+  <button mat-flat-button type="submit">
+    <mat-icon>search</mat-icon> Search
+  </button>
+</form>
 <form class="create-form" [formGroup]="form" (ngSubmit)="create()" novalidate>
   <mat-form-field appearance="outline" subscriptSizing="dynamic">
     <mat-label>New project name</mat-label>
@@ -16,6 +41,7 @@
     <mat-icon>add</mat-icon> Create project
   </button>
 </form>
+</div>
 
 @if (loading()) {
   <mat-progress-bar mode="indeterminate" />
@@ -25,15 +51,21 @@
     <p>{{ loadError() }}</p>
     <button mat-stroked-button (click)="load()">Try again</button>
   </div>
+} @else if (items().length > 0 && filteredItems().length === 0) {
+  <div class="state">
+    <mat-icon>search_off</mat-icon>
+    <p>No projects match your search.</p>
+  </div>
 } @else if (items().length === 0) {
   <div class="state">
     <mat-icon>folder_open</mat-icon>
     <p>No projects yet. Create one above, then add an API key to start sending logs.</p>
   </div>
 } @else {
+  <div class="wrapper">
   <div class="grid">
-    @for (project of items(); track project.id) {
-      <mat-card appearance="outlined">
+    @for (project of filteredItems(); track project.id) {
+      <mat-card appearance="outlined" [style.--accent]="accent(project)">
         <mat-card-header>
           <mat-card-title>
             <a [routerLink]="['/projects', project.id]">{{ project.name }}</a>
@@ -56,5 +88,6 @@
         </mat-card-actions>
       </mat-card>
     }
+  </div>
   </div>
 }
