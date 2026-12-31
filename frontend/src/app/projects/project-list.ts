@@ -51,12 +51,17 @@ export class ProjectList {
   private readonly snackBar = inject(MatSnackBar);
 
   protected readonly items = signal<Project[]>([]);
+  protected readonly filteredItems = signal<Project[]>([]);
   protected readonly loading = signal(true);
   protected readonly loadError = signal<string | null>(null);
   protected readonly creating = signal(false);
 
   protected readonly form = inject(NonNullableFormBuilder).group({
     name: ['', [Validators.required, Validators.maxLength(100)]],
+  });
+  
+  protected readonly searchForm = inject(NonNullableFormBuilder).group({
+    query: [''],
   });
 
   constructor() {
@@ -68,6 +73,7 @@ export class ProjectList {
     this.loadError.set(null);
     this.projects.list().subscribe({
       next: (projects) => {
+        this.filteredItems.set(projects);
         this.items.set(projects);
         this.loading.set(false);
       },
@@ -105,6 +111,15 @@ export class ProjectList {
         }
       },
     });
+  }
+
+  protected search(): void{
+    var text = this.searchForm.controls.query.value.trim();
+    if(!text) {
+      this.filteredItems.set(this.items());
+      return;
+    }
+    this.filteredItems.set(this.items().filter(project => project.name.toLowerCase().includes(text.toLowerCase())));
   }
 
   protected delete(project: Project): void {

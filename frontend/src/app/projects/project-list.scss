@@ -1,17 +1,33 @@
+.forms-wrapper {
+  display: flex;
+  flex-direction: row;
+  gap: 24px;
+  margin-bottom: 24px;
+  margin-left:5px;
+}
+
 .create-form {
   display: flex;
   gap: 12px;
   align-items: flex-start;
   margin-bottom: 24px;
 
-  mat-form-field {
-    flex: 0 1 360px;
+  button {
+    margin-top: 8px;
   }
+}
+
+.search-form {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 24px;
 
   button {
     margin-top: 8px;
   }
 }
+
 
 .wrapper {
   padding: 24px;
@@ -41,19 +57,6 @@ mat-card {
     transform: translateY(-2px);
     box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 30%, transparent);
   }
-}
-
-.avatar {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-right: 12px;
-  border-radius: 12px;
-  font-weight: 600;
-  color: #fff;
-  background: var(--accent);
 }
 
 mat-card-header {
